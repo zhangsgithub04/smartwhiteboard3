@@ -1,0 +1,321 @@
+import { FabricObject, Path, Point, util, Triangle, Group, IText, Rect } from 'fabric';
+
+export interface ConnectorData {
+    sourceObject: FabricObject;
+    targetObject: FabricObject;
+    sourcePort: { x: number; y: number };
+    targetPort: { x: number; y: number };
+    line: Path;
+    head: Triangle;
+    label?: Group;
+}
+
+export class Connector {
+    private connections: ConnectorData[] = [];
+
+    /**
+     * Get the normal vector for a port based on its relative coordinates
+     */
+    getPortNormal(x: number, y: number): { x: number; y: number } {
+        if (Math.abs(y + 0.5) < 0.01) return { x: 0, y: -1 }; // Top
+        if (Math.abs(x - 0.5) < 0.01) return { x: 1, y: 0 };  // Right
+        if (Math.abs(y - 0.5) < 0.01) return { x: 0, y: 1 };  // Bottom
+        if (Math.abs(x + 0.5) < 0.01) return { x: -1, y: 0 }; // Left
+        return { x: 1, y: 0 }; // Default
+    }
+
+    /**
+     * Calculate Bezier curve data between two points with normals
+     */
+    getCurveData(p1: { x: number; y: number }, p2: { x: number; y: number }, n1: { x: number; y: number }, n2: { x: number; y: number }) {
+        const dist = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+        const controlDist = Math.max(dist * 0.5, 50);
+
+        const cp1 = {
+            x: p1.x + n1.x * controlDist,
+            y: p1.y + n1.y * controlDist
+        };
+
+        const cp2 = {
+            x: p2.x + n2.x * controlDist,
+            y: p2.y + n2.y * controlDist
+        };
+
+        return {
+            path: `M ${p1.x} ${p1.y} C ${cp1.x} ${cp1.y} ${cp2.x} ${cp2.y} ${p2.x} ${p2.y}`,
+            cp1,
+            cp2
+        };
+    }
+
+    /**
+     * Get a point on a cubic Bezier curve at time t (0 to 1)
+     */
+    getBezierPoint(t: number, p0: { x: number; y: number }, p1: { x: number; y: number }, p2: { x: number; y: number }, p3: { x: number; y: number }) {
+        const mt = 1 - t;
+        const mt2 = mt * mt;
+        const mt3 = mt2 * mt;
+        const t2 = t * t;
+        const t3 = t2 * t;
+
+        return {
+            x: mt3 * p0.x + 3 * mt2 * t * p1.x + 3 * mt * t2 * p2.x + t3 * p3.x,
+            y: mt3 * p0.y + 3 * mt2 * t * p1.y + 3 * mt * t2 * p2.y + t3 * p3.y
+        };
+    }
+
+    /**
+     * Create a connector between two objects at specific ports
+     */
+    createConnector(
+        source: FabricObject,
+        target: FabricObject,
+        sourcePort: { x: number; y: number },
+        targetPort: { x: number; y: number },
+        strokeColor: string = '#000000',
+        strokeWidth: number = 2
+    ): ConnectorData {
+        const sMatrix = source.calcTransformMatrix();
+        const tMatrix = target.calcTransformMatrix();
+
+        const pStart = util.transformPoint(
+            new Point(sourcePort.x * source.width!, sourcePort.y * source.height!),
+            sMatrix
+        );
+        const pEnd = util.transformPoint(
+            new Point(targetPort.x * target.width!, targetPort.y * target.height!),
+            tMatrix
+        );
+
+        const n1 = this.getPortNormal(sourcePort.x, sourcePort.y);
+        const n2 = this.getPortNormal(targetPort.x, targetPort.y);
+
+        const curve = this.getCurveData(pStart, pEnd, n1, n2);
+
+        const line = new Path(curve.path, {
+            stroke: strokeColor,
+            strokeWidth: strokeWidth,
+            fill: '',
+            selectable: true,
+            evented: true,
+            hasControls: false,
+            hasBorders: true,
+            lockMovementX: true,
+            lockMovementY: true,
+            lockScalingX: true,
+            lockScalingY: true,
+            lockRotation: true,
+            perPixelTargetFind: true,
+            targetFindTolerance: 4,
+            data: { isConnector: true }
+        });
+
+        const angle = Math.atan2(pEnd.y - curve.cp2.y, pEnd.x - curve.cp2.x) * 180 / Math.PI;
+        const headSize = 10 + strokeWidth;
+
+        const head = new Triangle({
+            left: pEnd.x,
+            top: pEnd.y,
+            originX: 'center',
+            originY: 'center',
+            width: headSize,
+            height: headSize,
+            fill: strokeColor,
+            angle: angle + 90,
+            selectable: false,
+            evented: false,
+            data: { isConnectorHead: true }
+        });
+
+        const connection: ConnectorData = {
+            sourceObject: source,
+            targetObject: target,
+            sourcePort,
+            targetPort,
+            line,
+            head
+        };
+
+        this.connections.push(connection);
+        return connection;
+    }
+
+    /**
+     * Update all connections
+     */
+    updateConnectors() {
+        this.connections.forEach(conn => {
+            this.updateConnection(conn);
+        });
+    }
+
+    /**
+     * Update a specific connection
+     */
+    private updateConnection(conn: ConnectorData) {
+        const { sourceObject, targetObject, sourcePort, targetPort, line, head, label } = conn;
+
+        const sMatrix = sourceObject.calcTransformMatrix();
+        const tMatrix = targetObject.calcTransformMatrix();
+
+        const pStart = util.transformPoint(
+            new Point(sourcePort.x * sourceObject.width!, sourcePort.y * sourceObject.height!),
+            sMatrix
+        );
+        const pEnd = util.transformPoint(
+            new Point(targetPort.x * targetObject.width!, targetPort.y * targetObject.height!),
+            tMatrix
+        );
+
+        const n1 = this.getPortNormal(sourcePort.x, sourcePort.y);
+        const n2 = this.getPortNormal(targetPort.x, targetPort.y);
+
+        const curve = this.getCurveData(pStart, pEnd, n1, n2);
+
+        const tempPath = new Path(curve.path);
+        line.set({
+            path: tempPath.path,
+            left: tempPath.left,
+            top: tempPath.top,
+            width: tempPath.width,
+            height: tempPath.height,
+            pathOffset: tempPath.pathOffset
+        });
+        line.setCoords();
+
+        const angle = Math.atan2(pEnd.y - curve.cp2.y, pEnd.x - curve.cp2.x) * 180 / Math.PI;
+        const headSize = 10 + (line.strokeWidth || 2);
+
+        head.set({
+            left: pEnd.x,
+            top: pEnd.y,
+            angle: angle + 90,
+            width: headSize,
+            height: headSize
+        });
+        head.setCoords();
+
+        if (label) {
+            const midPoint = this.getBezierPoint(0.5, pStart, curve.cp1, curve.cp2, pEnd);
+            label.set({
+                left: midPoint.x,
+                top: midPoint.y
+            });
+            label.setCoords();
+        }
+    }
+
+    /**
+     * Update connections for a specific object
+     */
+    updateConnectorsForObject(obj: FabricObject) {
+        this.connections.forEach(conn => {
+            if (conn.sourceObject === obj || conn.targetObject === obj) {
+                this.updateConnection(conn);
+            }
+        });
+    }
+
+    /**
+     * Remove a connector
+     */
+    removeConnector(line: Path) {
+        const index = this.connections.findIndex(c => c.line === line);
+        if (index > -1) {
+            const conn = this.connections[index];
+            if (line.canvas) {
+                line.canvas.remove(conn.head);
+                if (conn.label) line.canvas.remove(conn.label);
+            }
+            this.connections.splice(index, 1);
+        }
+    }
+
+    /**
+     * Remove all connectors for an object
+     */
+    removeConnectorsForObject(obj: FabricObject) {
+        const toRemove = this.connections.filter(c => c.sourceObject === obj || c.targetObject === obj);
+        toRemove.forEach(conn => {
+            if (conn.line.canvas) {
+                conn.line.canvas.remove(conn.line);
+                conn.line.canvas.remove(conn.head);
+                if (conn.label) conn.line.canvas.remove(conn.label);
+            }
+        });
+        this.connections = this.connections.filter(c => c.sourceObject !== obj && c.targetObject !== obj);
+    }
+
+    /**
+     * Check if an object is a connector line
+     */
+    isConnector(obj: FabricObject): boolean {
+        return obj instanceof Path && (obj as any).data?.isConnector === true;
+    }
+
+    /**
+     * Get connections
+     */
+    getConnections() {
+        return this.connections;
+    }
+
+    /**
+     * Get connection for a line
+     */
+    getConnection(line: Path) {
+        return this.connections.find(c => c.line === line);
+    }
+
+    /**
+     * Set or update label for a connection
+     */
+    setLabel(line: Path, text: string) {
+        const conn = this.connections.find(c => c.line === line);
+        if (!conn) return;
+
+        const canvas = line.canvas;
+        if (!canvas) return;
+
+        if (conn.label) {
+            canvas.remove(conn.label);
+        }
+
+        if (!text.trim()) {
+            conn.label = undefined;
+            return;
+        }
+
+        const textObj = new IText(text, {
+            fontSize: 12,
+            fill: '#ffffff',
+            originX: 'center',
+            originY: 'center',
+            fontFamily: 'sans-serif'
+        });
+
+        const rectObj = new Rect({
+            fill: '#333333',
+            rx: 10,
+            ry: 10,
+            originX: 'center',
+            originY: 'center',
+            width: textObj.width + 20,
+            height: textObj.height + 10,
+            stroke: '#555',
+            strokeWidth: 1
+        });
+
+        const label = new Group([rectObj, textObj], {
+            originX: 'center',
+            originY: 'center',
+            selectable: false,
+            evented: false
+        });
+
+        conn.label = label;
+        canvas.add(label);
+        this.updateConnection(conn);
+        canvas.bringObjectToFront(label);
+    }
+}
