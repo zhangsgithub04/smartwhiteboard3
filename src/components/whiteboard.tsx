@@ -4,6 +4,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Canvas, FabricObject, Rect, Circle, Triangle, Line, Path, IText, PencilBrush, ActiveSelection, Polygon, util, Control, Point } from 'fabric';
 import { Connector } from './connector';
 import { StickyNote } from './sticky-note';
+import { EditableShape } from './editable-shape';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Separator } from '@/components/ui/separator';
@@ -42,10 +43,21 @@ import {
     ArrowDown,
     Diamond,
     RectangleHorizontal,
+    X,
     IterationCcw,
     Database,
     StickyNote as StickyNoteIcon,
+    Cloud,
+    Loader2,
+    LogOut,
+    Plus,
+    Layout,
+    ChevronRight,
+    Settings2,
+    Trash,
+    Edit2,
 } from 'lucide-react';
+import { signOut } from 'next-auth/react';
 
 type Tool = 'select' | 'rectangle' | 'circle' | 'triangle' | 'line' | 'text' | 'draw' | 'eraser' | 'connector' | 'diamond' | 'parallelogram' | 'rounded-rect' | 'database' | 'sticky-note';
 
@@ -57,6 +69,7 @@ const COLORS = [
 
 export default function Whiteboard() {
     const canvasRef = useRef<HTMLCanvasElement>(null);
+    const containerRef = useRef<HTMLDivElement>(null);
     const fabricCanvasRef = useRef<Canvas | null>(null);
     const connectorRef = useRef<Connector>(new Connector());
     const [activeTool, setActiveTool] = useState<Tool>('select');
@@ -69,6 +82,17 @@ export default function Whiteboard() {
     const [selectedConnector, setSelectedConnector] = useState<Path | null>(null);
     const [popupPosition, setPopupPosition] = useState({ left: 0, top: 0 });
     const [connectorLabel, setConnectorLabel] = useState('');
+    const [isSaving, setIsSaving] = useState(false);
+    const [isLoading, setIsLoading] = useState(false);
+    const [boards, setBoards] = useState<any[]>([]);
+    const [currentBoardId, setCurrentBoardId] = useState<string | null>(null);
+    const [boardName, setBoardName] = useState('Main Whiteboard');
+    const [isEditingName, setIsEditingName] = useState(false);
+    const [isSidebarOpen, setIsSidebarOpen] = useState(true);
+    const [isCanvasReady, setIsCanvasReady] = useState(false);
+    const [selectedObject, setSelectedObject] = useState<FabricObject | null>(null);
+    const [objectToolbarPosition, setObjectToolbarPosition] = useState({ left: 0, top: 0 });
+    const [objectInfo, setObjectInfo] = useState({ width: 0, height: 0, x: 0, y: 0 });
 
     const activeToolRef = useRef<Tool>(activeTool);
     const strokeColorRef = useRef(strokeColor);
@@ -80,6 +104,7 @@ export default function Whiteboard() {
     // Refs for advanced connector logic
     const tempLineRef = useRef<Path | null>(null);
     const tempHeadRef = useRef<Triangle | null>(null);
+    const connectorPopupRef = useRef<HTMLDivElement>(null);
     const tempSourcePortRef = useRef<{ x: number; y: number } | null>(null);
     const hoverTargetRef = useRef<FabricObject | null>(null);
     const hoverPortMarkersRef = useRef<FabricObject[]>([]);
@@ -105,6 +130,194 @@ export default function Whiteboard() {
         ctx.restore();
     };
 
+    const generateId = () => Math.random().toString(36).substring(2, 9);
+
+    const fetchBoards = async () => {
+        try {
+            const response = await fetch('/api/whiteboards');
+            const data = await response.json();
+            if (Array.isArray(data) && data.length > 0) {
+                setBoards(data);
+                if (!currentBoardId) {
+                    setCurrentBoardId(data[0]._id);
+                    setBoardName(data[0].name);
+                }
+            } else if (Array.isArray(data) && data.length === 0) {
+                // Create a default board if none exist
+                const response = await fetch('/api/whiteboards', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ name: 'My First Whiteboard' }),
+                });
+                const newBoard = await response.json();
+                if (newBoard._id) {
+                    setBoards([newBoard]);
+                    setCurrentBoardId(newBoard._id);
+                    setBoardName(newBoard.name);
+                }
+            }
+        } catch (error) {
+            console.error('Failed to fetch boards:', error);
+        }
+    };
+
+    const createNewBoard = async () => {
+        setIsLoading(true);
+        try {
+            const response = await fetch('/api/whiteboards', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ name: 'New Whiteboard' }),
+            });
+            const newBoard = await response.json();
+            if (newBoard._id) {
+                setBoards(prev => [newBoard, ...prev]);
+                setCurrentBoardId(newBoard._id);
+                setBoardName(newBoard.name);
+            }
+        } catch (error) {
+            console.error('Failed to create board:', error);
+        } finally {
+            setIsLoading(false);
+        }
+    };
+
+    const switchBoard = async (id: string) => {
+        if (id === currentBoardId) return;
+
+        // Save current board before switching
+        if (currentBoardId) {
+            await saveWhiteboard();
+        }
+
+        setCurrentBoardId(id);
+        const board = boards.find(b => b._id === id);
+        if (board) setBoardName(board.name);
+    };
+
+    const deleteBoard = async (id: string, e: React.MouseEvent) => {
+        e.stopPropagation();
+        if (!confirm('Are you sure you want to delete this board?')) return;
+
+        try {
+            await fetch(`/api/whiteboards/${id}`, { method: 'DELETE' });
+            const updatedBoards = boards.filter(b => b._id !== id);
+            setBoards(updatedBoards);
+
+            if (currentBoardId === id) {
+                if (updatedBoards.length > 0) {
+                    switchBoard(updatedBoards[0]._id);
+                } else {
+                    setCurrentBoardId(null);
+                    setBoardName('No Board Selected');
+                    if (fabricCanvasRef.current) {
+                        fabricCanvasRef.current.clear();
+                        connectorRef.current.clear();
+                    }
+                }
+            }
+        } catch (error) {
+            console.error('Failed to delete board:', error);
+        }
+    };
+
+    const saveWhiteboard = async () => {
+        if (!fabricCanvasRef.current || !currentBoardId) return;
+        setIsSaving(true);
+        console.log('Saving whiteboard...', currentBoardId);
+        try {
+            const canvasData = (fabricCanvasRef.current as any).toJSON(['data']);
+            const connectorMetadata = connectorRef.current.getMetadata();
+
+            const response = await fetch(`/api/whiteboards/${currentBoardId}`, {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ name: boardName, canvasData, connectorMetadata }),
+            });
+
+            if (!response.ok) {
+                throw new Error(`Failed to save: ${response.statusText}`);
+            }
+
+            console.log('Whiteboard saved successfully');
+            // Update board name in list if it changed
+            setBoards(prev => prev.map(b => b._id === currentBoardId ? { ...b, name: boardName } : b));
+        } catch (error) {
+            console.error('Failed to save whiteboard:', error);
+        } finally {
+            setIsSaving(false);
+        }
+    };
+
+    const loadWhiteboard = async (id?: string) => {
+        const boardId = id || currentBoardId;
+        if (!fabricCanvasRef.current || !boardId) return;
+        setIsLoading(true);
+        console.log('Loading whiteboard...', boardId);
+        try {
+            const response = await fetch(`/api/whiteboards/${boardId}`);
+            if (!response.ok) {
+                throw new Error(`Failed to load: ${response.statusText}`);
+            }
+            const data = await response.json();
+
+            if (data && data.canvasData) {
+                const canvas = fabricCanvasRef.current;
+                connectorRef.current.clear();
+
+                // Clear canvas before loading
+                canvas.clear();
+
+                // Filter out legacy connectors from canvas data to prevent duplicates
+                if (data.canvasData.objects) {
+                    data.canvasData.objects = data.canvasData.objects.filter((obj: any) =>
+                        !obj.data?.isConnector && !obj.data?.isConnectorHead && !obj.data?.isConnectorLabel
+                    );
+                }
+
+                console.log('Loading canvas data...');
+                await canvas.loadFromJSON(data.canvasData);
+                setBoardName(data.name);
+                console.log('Canvas data loaded');
+
+                // Re-establish connectors
+                if (data.connectorMetadata) {
+                    const objects = canvas.getObjects();
+                    data.connectorMetadata.forEach((meta: any) => {
+                        const source = objects.find(obj => (obj as any).data?.uid === meta.sourceId);
+                        const target = objects.find(obj => (obj as any).data?.uid === meta.targetId);
+
+                        if (source && target) {
+                            const conn = connectorRef.current.createConnector(
+                                source,
+                                target,
+                                meta.sourcePort,
+                                meta.targetPort,
+                                meta.strokeColor,
+                                meta.strokeWidth
+                            );
+                            canvas.add(conn.line);
+                            canvas.add(conn.head);
+                            setupObjectControls(conn.line);
+                            setupObjectControls(conn.head);
+                            canvas.sendObjectToBack(conn.line);
+                            canvas.bringObjectToFront(conn.head);
+
+                            if (meta.label) {
+                                connectorRef.current.setLabel(conn.line, meta.label);
+                            }
+                        }
+                    });
+                }
+                canvas.renderAll();
+            }
+        } catch (error) {
+            console.error('Failed to load whiteboard:', error);
+        } finally {
+            setIsLoading(false);
+        }
+    };
+
     const clearHoverState = (canvas: Canvas) => {
         if (hoverTargetRef.current) {
             hoverTargetRef.current.set('opacity', 1);
@@ -112,6 +325,36 @@ export default function Whiteboard() {
         }
         hoverPortMarkersRef.current.forEach(m => canvas.remove(m));
         hoverPortMarkersRef.current = [];
+    };
+
+    const changeObjectFillColor = (color: string) => {
+        if (!selectedObject || !fabricCanvasRef.current) return;
+
+        if (selectedObject.type === 'sticky-note' || selectedObject.type === 'editable-shape') {
+            const group = selectedObject as any;
+            const bg = group.getObjects()[0];
+            if (bg) {
+                bg.set('fill', color);
+            }
+        } else {
+            selectedObject.set('fill', color);
+        }
+        fabricCanvasRef.current.renderAll();
+    };
+
+    const changeObjectStrokeColor = (color: string) => {
+        if (!selectedObject || !fabricCanvasRef.current) return;
+
+        if (selectedObject.type === 'sticky-note' || selectedObject.type === 'editable-shape') {
+            const group = selectedObject as any;
+            const bg = group.getObjects()[0];
+            if (bg) {
+                bg.set('stroke', color);
+            }
+        } else {
+            selectedObject.set('stroke', color);
+        }
+        fabricCanvasRef.current.renderAll();
     };
 
     const updateHoverTarget = (canvas: Canvas, x: number, y: number, excludeObjects: FabricObject[]) => {
@@ -216,8 +459,8 @@ export default function Whiteboard() {
         }
 
         const angle = Math.atan2(y - curve.cp2.y, x - curve.cp2.x) * 180 / Math.PI;
-        tempHeadRef.current.set({ left: x, top: y, angle: angle + 90 });
-        tempHeadRef.current.bringToFront();
+        tempHeadRef.current!.set({ left: x, top: y, angle: angle + 90 });
+        canvas.bringObjectToFront(tempHeadRef.current!);
 
         updateHoverTarget(canvas, x, y, [target, tempLineRef.current!, tempHeadRef.current!]);
 
@@ -280,6 +523,8 @@ export default function Whiteboard() {
             );
             canvas.add(conn.line);
             canvas.add(conn.head);
+            setupObjectControls(conn.line);
+            setupObjectControls(conn.head);
             canvas.sendObjectToBack(conn.line);
             canvas.bringObjectToFront(conn.head);
         }
@@ -295,8 +540,33 @@ export default function Whiteboard() {
     };
 
     const setupObjectControls = (obj: FabricObject) => {
-        const isConnector = connectorRef.current.isConnector(obj);
-        if (isConnector || obj.type === 'sticky-note') return;
+        const isConnectorPart = connectorRef.current.isConnector(obj);
+
+        if (isConnectorPart) {
+            const isConnectorLine = obj instanceof Path && (obj as any).data?.isConnector === true;
+            if (!isConnectorLine) {
+                obj.set({
+                    selectable: false,
+                    evented: false,
+                    hasControls: false,
+                    hasBorders: false,
+                    lockMovementX: true,
+                    lockMovementY: true
+                });
+            } else {
+                obj.set({
+                    selectable: activeToolRef.current === 'select',
+                    evented: true,
+                    hasControls: false,
+                    hasBorders: false,
+                    lockMovementX: true,
+                    lockMovementY: true
+                });
+            }
+            return;
+        }
+
+        if (obj.type === 'sticky-note') return;
 
         if (!obj.controls.portTop) {
             const createPort = (x: number, y: number, offsetX = 0, offsetY = 0) => {
@@ -331,83 +601,197 @@ export default function Whiteboard() {
 
         // Handle window resize
         const handleResize = () => {
-            if (fabricCanvasRef.current) {
-                fabricCanvasRef.current.setDimensions({
-                    width: window.innerWidth - 100,
-                    height: window.innerHeight - 100,
-                });
+            if (fabricCanvasRef.current && containerRef.current) {
+                const width = containerRef.current.clientWidth;
+                const height = containerRef.current.clientHeight;
+                fabricCanvasRef.current.setDimensions({ width, height });
                 fabricCanvasRef.current.renderAll();
             }
         };
 
+        // Initial size
+        handleResize();
+
         window.addEventListener('resize', handleResize);
 
         // Track object movement to update connectors
-        canvas.on('object:moving', (e) => {
+        const updateConnectors = (e: any) => {
             if (e.target) connectorRef.current.updateConnectorsForObject(e.target);
             canvas.renderAll();
+        };
+
+        canvas.on('object:moving', updateConnectors);
+        canvas.on('object:scaling', updateConnectors);
+        canvas.on('object:rotating', updateConnectors);
+        canvas.on('object:skewing', updateConnectors);
+
+        canvas.on('object:modified', updateConnectors);
+
+        // Update object toolbar position during transformations
+        const updateObjectToolbar = (e: any) => {
+            if (e.target && selectedObject === e.target) {
+                const boundingRect = e.target.getBoundingRect();
+                setObjectToolbarPosition({
+                    left: boundingRect.left + boundingRect.width / 2,
+                    top: boundingRect.top - 10
+                });
+                setObjectInfo({
+                    width: Math.round(e.target.getScaledWidth()),
+                    height: Math.round(e.target.getScaledHeight()),
+                    x: Math.round(e.target.left || 0),
+                    y: Math.round(e.target.top || 0)
+                });
+            }
+        };
+
+        canvas.on('object:moving', updateObjectToolbar);
+        canvas.on('object:scaling', updateObjectToolbar);
+        canvas.on('object:rotating', updateObjectToolbar);
+
+        // Prevent connector movement - block the transform before it happens
+        canvas.on('before:transform', (e: any) => {
+            if (e.transform?.target && connectorRef.current.isConnector(e.transform.target)) {
+                const action = e.transform.action;
+                if (action === 'drag') {
+                    return false;
+                }
+            }
         });
 
-        canvas.on('object:modified', (e) => {
-            if (e.target) connectorRef.current.updateConnectorsForObject(e.target);
-            canvas.renderAll();
+        // Enforce lock properties on connectors when added
+        canvas.on('object:added', (e) => {
+            if (e.target && connectorRef.current.isConnector(e.target)) {
+                e.target.set({
+                    selectable: false,
+                    evented: false,
+                    hasControls: false,
+                    hasBorders: false,
+                    lockMovementX: true,
+                    lockMovementY: true,
+                });
+            }
         });
 
         canvas.on('object:removed', (options) => {
             const obj = options.target;
-            if (obj instanceof Path && connectorRef.current.isConnector(obj)) {
+            if (!obj) return;
+
+            const isConnectorLine = obj instanceof Path && (obj as any).data?.isConnector === true;
+
+            if (isConnectorLine) {
                 connectorRef.current.removeConnector(obj);
-            } else if (obj) {
+            } else if (!connectorRef.current.isConnector(obj)) {
+                // If it's a regular object (like a sticky note), remove its connectors
                 connectorRef.current.removeConnectorsForObject(obj);
             }
         });
 
         canvas.on('object:added', (options) => {
             const obj = options.target;
-            if (obj) setupObjectControls(obj);
+            if (obj) {
+                if (!(obj as any).data?.uid) {
+                    if (!(obj as any).data) (obj as any).data = {};
+                    (obj as any).data.uid = generateId();
+                }
+                setupObjectControls(obj);
+            }
         });
 
-        // Handle double click for sticky notes
+        // Handle double click for sticky notes, editable shapes, and connectors
         canvas.on('mouse:dblclick', (options) => {
+            const pointer = canvas.getScenePoint(options.e);
+
+            // Check if we clicked on a connector
+            const objects = canvas.getObjects();
+            for (const obj of objects) {
+                if (connectorRef.current.isConnector(obj) && obj instanceof Path) {
+                    const path = obj as Path;
+                    // Check if click is near the path
+                    if (path.containsPoint(pointer)) {
+                        setSelectedConnector(path);
+                        const boundingRect = path.getBoundingRect();
+                        setPopupPosition({
+                            left: boundingRect.left + boundingRect.width / 2,
+                            top: boundingRect.top - 50
+                        });
+                        const conn = connectorRef.current.getConnection(path);
+                        setConnectorLabel(conn?.label?.getObjects()[1] instanceof IText ? (conn.label.getObjects()[1] as IText).text : '');
+                        return;
+                    }
+                }
+            }
+
+            // Handle editable objects
             const target = options.target as any;
             if (target) {
-                // Find the sticky note group if we clicked a child
-                let stickyNote = null;
-                if (target.type === 'sticky-note') {
-                    stickyNote = target;
-                } else if (target.group && target.group.type === 'sticky-note') {
-                    stickyNote = target.group;
-                } else if (target instanceof StickyNote) {
-                    stickyNote = target;
+                let editableObj = null;
+                if (target.type === 'sticky-note' || target.type === 'editable-shape') {
+                    editableObj = target;
+                } else if (target.group && (target.group.type === 'sticky-note' || target.group.type === 'editable-shape')) {
+                    editableObj = target.group;
+                } else if (target instanceof StickyNote || target instanceof EditableShape) {
+                    editableObj = target;
                 }
 
-                if (stickyNote && typeof stickyNote.enterEditing === 'function') {
-                    stickyNote.enterEditing();
+                if (editableObj && typeof editableObj.enterEditing === 'function') {
+                    editableObj.enterEditing();
                 }
             }
         });
 
-        // Handle selection for connector popup
+        // Handle selection for object toolbar
         const handleSelection = (e: any) => {
             const obj = e.selected?.[0] || e.target;
-            if (obj && connectorRef.current.isConnector(obj)) {
-                const path = obj as Path;
-                setSelectedConnector(path);
-                const boundingRect = path.getBoundingRect();
-                setPopupPosition({
+            if (obj && !connectorRef.current.isConnector(obj)) {
+                setSelectedObject(obj);
+                const boundingRect = obj.getBoundingRect();
+                setObjectToolbarPosition({
                     left: boundingRect.left + boundingRect.width / 2,
-                    top: boundingRect.top - 50
+                    top: boundingRect.top - 10
                 });
-                const conn = connectorRef.current.getConnection(path);
-                setConnectorLabel(conn?.label?.getObjects()[1] instanceof IText ? (conn.label.getObjects()[1] as IText).text : '');
+                setObjectInfo({
+                    width: Math.round(obj.getScaledWidth()),
+                    height: Math.round(obj.getScaledHeight()),
+                    x: Math.round(obj.left || 0),
+                    y: Math.round(obj.top || 0)
+                });
             } else {
-                setSelectedConnector(null);
+                setSelectedObject(null);
             }
         };
 
         canvas.on('selection:created', handleSelection);
         canvas.on('selection:updated', handleSelection);
-        canvas.on('selection:cleared', () => setSelectedConnector(null));
+        canvas.on('selection:cleared', () => {
+            setSelectedObject(null);
+        });
+
+        // Close connector popup when clicking elsewhere (but not on the popup itself)
+        canvas.on('mouse:down', (options) => {
+            // Check if click is on the popup element
+            const clickEvent = options.e as MouseEvent;
+            if (connectorPopupRef.current && connectorPopupRef.current.contains(clickEvent.target as Node)) {
+                return; // Don't close if clicking inside the popup
+            }
+
+            const pointer = canvas.getScenePoint(options.e);
+            let clickedOnConnector = false;
+
+            const objects = canvas.getObjects();
+            for (const obj of objects) {
+                if (connectorRef.current.isConnector(obj) && obj instanceof Path) {
+                    const path = obj as Path;
+                    if (path.containsPoint(pointer)) {
+                        clickedOnConnector = true;
+                        break;
+                    }
+                }
+            }
+
+            if (!clickedOnConnector && selectedConnector) {
+                setSelectedConnector(null);
+            }
+        });
 
         // Mouse event handlers
         const handleMouseDown = (options: any) => {
@@ -438,34 +822,40 @@ export default function Whiteboard() {
 
             switch (currentTool) {
                 case 'rectangle':
-                    const rect = new Rect({ left: x, top: y, width: 0, height: 0, fill: fillColorRef.current, stroke: strokeColorRef.current, strokeWidth: strokeWidthRef.current, selectable: false, evented: false });
-                    drawingObjectRef.current = rect;
-                    canvas.add(rect);
+                    const rect = new Rect({ width: 100, height: 100, fill: fillColorRef.current, stroke: strokeColorRef.current, strokeWidth: strokeWidthRef.current });
+                    const editableRect = new EditableShape(rect, '', { left: x, top: y, selectable: false, evented: false });
+                    drawingObjectRef.current = editableRect;
+                    canvas.add(editableRect);
                     break;
                 case 'rounded-rect':
-                    const roundedRect = new Rect({ left: x, top: y, width: 0, height: 0, rx: 20, ry: 20, fill: fillColorRef.current, stroke: strokeColorRef.current, strokeWidth: strokeWidthRef.current, selectable: false, evented: false });
-                    drawingObjectRef.current = roundedRect;
-                    canvas.add(roundedRect);
+                    const roundedRect = new Rect({ width: 100, height: 100, rx: 20, ry: 20, fill: fillColorRef.current, stroke: strokeColorRef.current, strokeWidth: strokeWidthRef.current });
+                    const editableRoundedRect = new EditableShape(roundedRect, '', { left: x, top: y, selectable: false, evented: false });
+                    drawingObjectRef.current = editableRoundedRect;
+                    canvas.add(editableRoundedRect);
                     break;
                 case 'diamond':
-                    const diamond = new Path('M 50 0 L 100 50 L 50 100 L 0 50 Z', { left: x, top: y, width: 0, height: 0, fill: fillColorRef.current, stroke: strokeColorRef.current, strokeWidth: strokeWidthRef.current, selectable: false, evented: false });
-                    drawingObjectRef.current = diamond;
-                    canvas.add(diamond);
+                    const diamond = new Path('M 50 0 L 100 50 L 50 100 L 0 50 Z', { width: 100, height: 100, fill: fillColorRef.current, stroke: strokeColorRef.current, strokeWidth: strokeWidthRef.current });
+                    const editableDiamond = new EditableShape(diamond, '', { left: x, top: y, selectable: false, evented: false });
+                    drawingObjectRef.current = editableDiamond;
+                    canvas.add(editableDiamond);
                     break;
                 case 'parallelogram':
-                    const parallelogram = new Path('M 20 0 L 100 0 L 80 100 L 0 100 Z', { left: x, top: y, width: 0, height: 0, fill: fillColorRef.current, stroke: strokeColorRef.current, strokeWidth: strokeWidthRef.current, selectable: false, evented: false });
-                    drawingObjectRef.current = parallelogram;
-                    canvas.add(parallelogram);
+                    const parallelogram = new Path('M 20 0 L 100 0 L 80 100 L 0 100 Z', { width: 100, height: 100, fill: fillColorRef.current, stroke: strokeColorRef.current, strokeWidth: strokeWidthRef.current });
+                    const editableParallelogram = new EditableShape(parallelogram, '', { left: x, top: y, selectable: false, evented: false });
+                    drawingObjectRef.current = editableParallelogram;
+                    canvas.add(editableParallelogram);
                     break;
                 case 'circle':
-                    const circle = new Circle({ left: x, top: y, radius: 0, fill: fillColorRef.current, stroke: strokeColorRef.current, strokeWidth: strokeWidthRef.current, selectable: false, evented: false });
-                    drawingObjectRef.current = circle;
-                    canvas.add(circle);
+                    const circle = new Circle({ radius: 50, fill: fillColorRef.current, stroke: strokeColorRef.current, strokeWidth: strokeWidthRef.current });
+                    const editableCircle = new EditableShape(circle, '', { left: x, top: y, selectable: false, evented: false });
+                    drawingObjectRef.current = editableCircle;
+                    canvas.add(editableCircle);
                     break;
                 case 'triangle':
-                    const triangle = new Triangle({ left: x, top: y, width: 0, height: 0, fill: fillColorRef.current, stroke: strokeColorRef.current, strokeWidth: strokeWidthRef.current, selectable: false, evented: false });
-                    drawingObjectRef.current = triangle;
-                    canvas.add(triangle);
+                    const triangle = new Triangle({ width: 100, height: 100, fill: fillColorRef.current, stroke: strokeColorRef.current, strokeWidth: strokeWidthRef.current });
+                    const editableTriangle = new EditableShape(triangle, '', { left: x, top: y, selectable: false, evented: false });
+                    drawingObjectRef.current = editableTriangle;
+                    canvas.add(editableTriangle);
                     break;
                 case 'line':
                     const line = new Line([x, y, x, y], { stroke: strokeColorRef.current, strokeWidth: strokeWidthRef.current, selectable: false, evented: false });
@@ -473,9 +863,10 @@ export default function Whiteboard() {
                     canvas.add(line);
                     break;
                 case 'database':
-                    const db = new Path('M 0 15 A 50 15 0 1 1 100 15 V 85 A 50 15 0 1 1 0 85 Z M 0 15 A 50 15 0 1 0 100 15', { left: x, top: y, width: 0, height: 0, fill: fillColorRef.current, stroke: strokeColorRef.current, strokeWidth: strokeWidthRef.current, selectable: false, evented: false });
-                    drawingObjectRef.current = db;
-                    canvas.add(db);
+                    const db = new Path('M 0 15 A 50 15 0 1 1 100 15 V 85 A 50 15 0 1 1 0 85 Z M 0 15 A 50 15 0 1 0 100 15', { width: 100, height: 100, fill: fillColorRef.current, stroke: strokeColorRef.current, strokeWidth: strokeWidthRef.current });
+                    const editableDb = new EditableShape(db, '', { left: x, top: y, selectable: false, evented: false });
+                    drawingObjectRef.current = editableDb;
+                    canvas.add(editableDb);
                     break;
                 case 'sticky-note':
                     const sticky = new StickyNote('Double click to edit', { left: x, top: y, width: 0, height: 0, fill: fillColorRef.current || '#fef08a', selectable: false, evented: false, data: { startX: x, startY: y } } as any);
@@ -519,6 +910,7 @@ export default function Whiteboard() {
             canvas.renderAll();
         };
 
+
         const handleMouseMove = (options: any) => {
             if (!isDrawingRef.current || !drawingObjectRef.current) return;
             const canvas = fabricCanvasRef.current;
@@ -530,44 +922,40 @@ export default function Whiteboard() {
             switch (activeToolRef.current) {
                 case 'rectangle':
                 case 'rounded-rect':
-                    const rect = drawingObjectRef.current as Rect;
-                    const rL = rect.left || 0, rT = rect.top || 0;
-                    rect.set({ width: Math.abs(x - rL), height: Math.abs(y - rT) });
-                    if (x < rL) rect.set({ left: x });
-                    if (y < rT) rect.set({ top: y });
-                    rect.setCoords();
-                    break;
                 case 'diamond':
                 case 'parallelogram':
                 case 'database':
-                    const shape = drawingObjectRef.current as Path;
-                    const sL = shape.left || 0, sT = shape.top || 0;
-                    shape.set({ scaleX: Math.abs(x - sL) / 100, scaleY: Math.abs(y - sT) / 100 });
-                    if (x < sL) shape.set({ left: x });
-                    if (y < sT) shape.set({ top: y });
-                    shape.setCoords();
+                case 'triangle':
+                    const editable = drawingObjectRef.current as EditableShape;
+                    const shape = editable.getObjects()[0];
+                    const sL = editable.left || 0, sT = editable.top || 0;
+                    const w = Math.abs(x - sL), h = Math.abs(y - sT);
+
+                    editable.set({ left: (x + sL) / 2, top: (y + sT) / 2, width: w, height: h });
+                    shape.set({ width: w, height: h, left: 0, top: 0 });
+                    if (shape instanceof Path) {
+                        shape.set({ scaleX: w / 100, scaleY: h / 100 });
+                    }
+                    editable.getText().set({ left: 0, top: 0, width: Math.max(w - 20, 1) });
+                    editable.setCoords();
+                    break;
+                case 'circle':
+                    const editableCircle = drawingObjectRef.current as EditableShape;
+                    const circle = editableCircle.getObjects()[0] as Circle;
+                    const radius = Math.sqrt(Math.pow(x - (editableCircle.left || 0), 2) + Math.pow(y - (editableCircle.top || 0), 2));
+                    circle.set({ radius });
+                    editableCircle.set({ width: radius * 2, height: radius * 2 });
+                    editableCircle.getText().set({ width: Math.max(radius * 2 - 20, 1) });
+                    editableCircle.setCoords();
                     break;
                 case 'sticky-note':
                     const sticky = drawingObjectRef.current as any;
                     const sX = sticky.data?.startX ?? sticky.left ?? 0, sY = sticky.data?.startY ?? sticky.top ?? 0;
-                    const w = Math.abs(x - sX), h = Math.abs(y - sY);
-                    sticky.set({ left: (x + sX) / 2, top: (y + sY) / 2, width: w, height: h });
-                    sticky.getBackground().set({ width: w, height: h, left: 0, top: 0 });
-                    sticky.getText().set({ left: 0, top: 0, width: Math.max(w - 40, 1) });
+                    const stickyW = Math.abs(x - sX), stickyH = Math.abs(y - sY);
+                    sticky.set({ left: (x + sX) / 2, top: (y + sY) / 2, width: stickyW, height: stickyH });
+                    sticky.getBackground().set({ width: stickyW, height: stickyH, left: 0, top: 0 });
+                    sticky.getText().set({ left: 0, top: 0, width: Math.max(stickyW - 40, 1) });
                     sticky.setCoords();
-                    break;
-                case 'circle':
-                    const circle = drawingObjectRef.current as Circle;
-                    circle.set({ radius: Math.sqrt(Math.pow(x - (circle.left || 0), 2) + Math.pow(y - (circle.top || 0), 2)) });
-                    circle.setCoords();
-                    break;
-                case 'triangle':
-                    const tri = drawingObjectRef.current as Triangle;
-                    const tL = tri.left || 0, tT = tri.top || 0;
-                    tri.set({ width: Math.abs(x - tL), height: Math.abs(y - tT) });
-                    if (x < tL) tri.set({ left: x });
-                    if (y < tT) tri.set({ top: y });
-                    tri.setCoords();
                     break;
                 case 'line':
                 case 'connector':
@@ -621,6 +1009,8 @@ export default function Whiteboard() {
                         );
                         canvas.add(conn.line);
                         canvas.add(conn.head);
+                        setupObjectControls(conn.line);
+                        setupObjectControls(conn.head);
                         canvas.sendObjectToBack(conn.line);
                         canvas.bringObjectToFront(conn.head);
                     }
@@ -653,6 +1043,8 @@ export default function Whiteboard() {
         canvas.on('mouse:move', handleMouseMove);
         canvas.on('mouse:up', handleMouseUp);
         canvas.on('mouse:over', handleMouseOver);
+        setIsCanvasReady(true);
+
 
         return () => {
             window.removeEventListener('resize', handleResize);
@@ -662,6 +1054,42 @@ export default function Whiteboard() {
             }
         };
     }, []);
+
+    useEffect(() => {
+        fetchBoards();
+    }, []);
+
+    // Load board when currentBoardId changes
+    useEffect(() => {
+        if (currentBoardId && isCanvasReady) {
+            loadWhiteboard(currentBoardId);
+        }
+    }, [currentBoardId, isCanvasReady]);
+
+    // Handle resize when sidebar toggles
+    useEffect(() => {
+        const timer = setTimeout(() => {
+            if (fabricCanvasRef.current && containerRef.current) {
+                const width = containerRef.current.clientWidth;
+                const height = containerRef.current.clientHeight;
+                fabricCanvasRef.current.setDimensions({ width, height });
+                fabricCanvasRef.current.renderAll();
+            }
+        }, 300); // Wait for sidebar transition
+        return () => clearTimeout(timer);
+    }, [isSidebarOpen]);
+
+    // Auto-save every 60 seconds
+    useEffect(() => {
+        if (!currentBoardId) return;
+
+        const timer = setInterval(() => {
+            if (!isSaving) {
+                saveWhiteboard();
+            }
+        }, 60000);
+        return () => clearInterval(timer);
+    }, [currentBoardId]);
 
     // Update canvas settings when tool changes
     useEffect(() => {
@@ -674,19 +1102,29 @@ export default function Whiteboard() {
         canvas.hoverCursor = activeTool === 'select' ? 'move' : 'crosshair';
 
         canvas.forEachObject((obj) => {
-            const isConnector = connectorRef.current.isConnector(obj);
-            obj.selectable = activeTool === 'select';
-            obj.evented = true;
+            const isConnectorPart = connectorRef.current.isConnector(obj);
+            const isConnectorLine = obj instanceof Path && (obj as any).data?.isConnector === true;
 
-            if (activeTool === 'select') {
-                obj.hasControls = !isConnector;
-                obj.hasBorders = !isConnector;
-                obj.lockMovementX = isConnector;
-                obj.lockMovementY = isConnector;
-                setupObjectControls(obj);
-            } else {
+            // Make all connector parts completely non-selectable
+            if (isConnectorPart) {
+                obj.selectable = false;
+                obj.evented = false;
                 obj.hasControls = false;
                 obj.hasBorders = false;
+                obj.lockMovementX = true;
+                obj.lockMovementY = true;
+            } else {
+                obj.selectable = activeTool === 'select';
+                obj.evented = true;
+
+                if (activeTool === 'select') {
+                    obj.hasControls = true;
+                    obj.hasBorders = true;
+                    setupObjectControls(obj);
+                } else {
+                    obj.hasControls = false;
+                    obj.hasBorders = false;
+                }
             }
         });
 
@@ -869,332 +1307,420 @@ export default function Whiteboard() {
     ];
 
     return (
-        <div className="flex h-screen w-screen bg-gradient-to-br from-slate-50 to-slate-100 dark:from-slate-900 dark:to-slate-800">
-            {/* Toolbar */}
-            <Card className="m-4 p-4 flex flex-col gap-4 shadow-xl border-slate-200 dark:border-slate-700 bg-white/80 dark:bg-slate-900/80 backdrop-blur-lg">
-                <div className="flex flex-col gap-2">
-                    <h2 className="text-sm font-semibold text-slate-700 dark:text-slate-300">Tools</h2>
-                    <TooltipProvider>
-                        {tools.map((tool) => (
-                            <Tooltip key={tool.id}>
-                                <TooltipTrigger asChild>
-                                    <Button
-                                        variant={activeTool === tool.id ? 'default' : 'ghost'}
-                                        size="icon"
-                                        onClick={() => handleToolChange(tool.id)}
-                                        className={`transition-all ${activeTool === tool.id
-                                            ? 'bg-gradient-to-br from-blue-500 to-blue-600 hover:from-blue-600 hover:to-blue-700 shadow-lg'
-                                            : 'hover:bg-slate-100 dark:hover:bg-slate-800'
-                                            }`}
-                                    >
-                                        <tool.icon className="h-4 w-4" />
-                                    </Button>
-                                </TooltipTrigger>
-                                <TooltipContent side="right">
-                                    <p>{tool.label}</p>
-                                </TooltipContent>
-                            </Tooltip>
-                        ))}
-                    </TooltipProvider>
-                </div>
+        <div className="flex h-screen w-screen bg-slate-50 dark:bg-slate-950 overflow-hidden">
+            {/* Sidebar Backdrop (Mobile only) */}
+            {isSidebarOpen && (
+                <div
+                    className="fixed inset-0 bg-slate-900/20 backdrop-blur-sm z-40 md:hidden"
+                    onClick={() => setIsSidebarOpen(false)}
+                />
+            )}
 
-                <Separator />
-
-                {/* Color Pickers */}
-                <div className="flex flex-col gap-3">
-                    <div>
-                        <p className="text-xs font-medium text-slate-600 dark:text-slate-400 mb-2">Stroke</p>
-                        <Popover>
-                            <PopoverTrigger asChild>
-                                <Button
-                                    variant="outline"
-                                    className="w-full h-10 p-1 border-2"
-                                    style={{ borderColor: strokeColor }}
-                                >
-                                    <div
-                                        className="w-full h-full rounded"
-                                        style={{ backgroundColor: strokeColor }}
-                                    />
-                                </Button>
-                            </PopoverTrigger>
-                            <PopoverContent className="w-64" side="right">
-                                <div className="grid grid-cols-6 gap-2">
-                                    {COLORS.map((color) => (
-                                        <button
-                                            key={color}
-                                            className="w-8 h-8 rounded-md border-2 border-slate-200 dark:border-slate-700 hover:scale-110 transition-transform"
-                                            style={{ backgroundColor: color }}
-                                            onClick={() => setStrokeColor(color)}
-                                        />
-                                    ))}
-                                </div>
-                            </PopoverContent>
-                        </Popover>
-                    </div>
-
-                    <div>
-                        <p className="text-xs font-medium text-slate-600 dark:text-slate-400 mb-2">Fill</p>
-                        <Popover>
-                            <PopoverTrigger asChild>
-                                <Button
-                                    variant="outline"
-                                    className="w-full h-10 p-1 border-2"
-                                    style={{ borderColor: fillColor }}
-                                >
-                                    <div
-                                        className="w-full h-full rounded"
-                                        style={{ backgroundColor: fillColor }}
-                                    />
-                                </Button>
-                            </PopoverTrigger>
-                            <PopoverContent className="w-64" side="right">
-                                <div className="grid grid-cols-6 gap-2">
-                                    {COLORS.map((color) => (
-                                        <button
-                                            key={color}
-                                            className="w-8 h-8 rounded-md border-2 border-slate-200 dark:border-slate-700 hover:scale-110 transition-transform"
-                                            style={{ backgroundColor: color }}
-                                            onClick={() => setFillColor(color)}
-                                        />
-                                    ))}
-                                </div>
-                            </PopoverContent>
-                        </Popover>
-                    </div>
-
-                    <div>
-                        <p className="text-xs font-medium text-slate-600 dark:text-slate-400 mb-2">
-                            Width: {strokeWidth}px
-                        </p>
-                        <Slider
-                            value={[strokeWidth]}
-                            onValueChange={(value) => setStrokeWidth(value[0])}
-                            min={1}
-                            max={20}
-                            step={1}
-                            className="w-full"
-                        />
+            {/* Board Sidebar */}
+            <div className={`fixed inset-y-0 left-0 z-50 md:relative transition-all duration-300 ease-in-out border-r border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex flex-col overflow-hidden ${isSidebarOpen ? 'w-64 translate-x-0' : 'w-0 -translate-x-full md:translate-x-0'}`}>
+                <div className="p-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between min-w-[256px]">
+                    <h2 className="font-bold text-slate-800 dark:text-slate-100 flex items-center gap-2">
+                        <Layout className="h-5 w-5 text-blue-500" />
+                        My Boards
+                    </h2>
+                    <div className="flex items-center gap-1">
+                        <Button variant="ghost" size="icon" onClick={createNewBoard} className="h-8 w-8">
+                            <Plus className="h-4 w-4" />
+                        </Button>
+                        <Button variant="ghost" size="icon" onClick={() => setIsSidebarOpen(false)} className="h-8 w-8 md:hidden">
+                            <ChevronRight className="h-4 w-4 rotate-180" />
+                        </Button>
                     </div>
                 </div>
+                <div className="flex-1 overflow-y-auto p-2 space-y-1">
+                    {boards.map((board) => (
+                        <div
+                            key={board._id}
+                            onClick={() => switchBoard(board._id)}
+                            className={`group flex items-center justify-between p-2 rounded-lg cursor-pointer transition-colors ${currentBoardId === board._id
+                                ? 'bg-blue-50 dark:bg-blue-900/20 text-blue-600 dark:text-blue-400'
+                                : 'hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-400'
+                                }`}
+                        >
+                            <span className="text-sm font-medium truncate flex-1">{board.name}</span>
+                            <Button
+                                variant="ghost"
+                                size="icon"
+                                onClick={(e) => deleteBoard(board._id, e)}
+                                className="h-6 w-6 opacity-0 group-hover:opacity-100 hover:text-red-500 transition-opacity"
+                            >
+                                <Trash className="h-3 w-3" />
+                            </Button>
+                        </div>
+                    ))}
+                </div>
+                <div className="p-4 border-t border-slate-200 dark:border-slate-800">
+                    <Button
+                        variant="ghost"
+                        className="w-full justify-start gap-2 text-slate-500 hover:text-orange-600 hover:bg-orange-50 dark:hover:bg-orange-900/20"
+                        onClick={() => signOut()}
+                    >
+                        <LogOut className="h-4 w-4" />
+                        Sign Out
+                    </Button>
+                </div>
+            </div>
 
-                <Separator />
-
-                {/* Actions */}
-                <div className="flex flex-col gap-2">
-                    <TooltipProvider>
-                        <Tooltip>
-                            <TooltipTrigger asChild>
-                                <Button
-                                    variant="ghost"
-                                    size="icon"
-                                    onClick={handleUndo}
-                                    className="hover:bg-slate-100 dark:hover:bg-slate-800"
-                                >
-                                    <Undo2 className="h-4 w-4" />
-                                </Button>
-                            </TooltipTrigger>
-                            <TooltipContent side="right">
-                                <p>Undo</p>
-                            </TooltipContent>
-                        </Tooltip>
-
-                        <Tooltip>
-                            <TooltipTrigger asChild>
-                                <Button
-                                    variant="ghost"
-                                    size="icon"
-                                    onClick={handleZoomIn}
-                                    className="hover:bg-slate-100 dark:hover:bg-slate-800"
-                                >
-                                    <ZoomIn className="h-4 w-4" />
-                                </Button>
-                            </TooltipTrigger>
-                            <TooltipContent side="right">
-                                <p>Zoom In</p>
-                            </TooltipContent>
-                        </Tooltip>
-
-                        <Tooltip>
-                            <TooltipTrigger asChild>
-                                <Button
-                                    variant="ghost"
-                                    size="icon"
-                                    onClick={handleZoomOut}
-                                    className="hover:bg-slate-100 dark:hover:bg-slate-800"
-                                >
-                                    <ZoomOut className="h-4 w-4" />
-                                </Button>
-                            </TooltipTrigger>
-                            <TooltipContent side="right">
-                                <p>Zoom Out</p>
-                            </TooltipContent>
-                        </Tooltip>
-
-                        <Tooltip>
-                            <TooltipTrigger asChild>
-                                <Button
-                                    variant="ghost"
-                                    size="icon"
-                                    onClick={handleResetZoom}
-                                    className="hover:bg-slate-100 dark:hover:bg-slate-800"
-                                >
-                                    <Maximize className="h-4 w-4" />
-                                </Button>
-                            </TooltipTrigger>
-                            <TooltipContent side="right">
-                                <p>Reset Zoom</p>
-                            </TooltipContent>
-                        </Tooltip>
-
-                        <Tooltip>
-                            <TooltipTrigger asChild>
-                                <Button
-                                    variant="ghost"
-                                    size="icon"
-                                    onClick={() => {
-                                        const canvas = fabricCanvasRef.current;
-                                        if (!canvas) return;
-                                        const activeObjects = canvas.getActiveObjects();
-                                        activeObjects.forEach(obj => canvas.bringObjectToFront(obj));
-                                        canvas.renderAll();
+            {/* Main Content Area */}
+            <div className="flex-1 flex flex-col relative">
+                {/* Top Bar */}
+                <div className="h-14 border-b border-slate-200 dark:border-slate-800 bg-white/80 dark:bg-slate-900/80 backdrop-blur-md flex items-center justify-between px-4 z-20">
+                    <div className="flex items-center gap-4">
+                        <Button
+                            variant="ghost"
+                            size="icon"
+                            onClick={() => setIsSidebarOpen(!isSidebarOpen)}
+                            className="text-slate-500"
+                        >
+                            <Layout className="h-5 w-5" />
+                        </Button>
+                        <div className="flex items-center gap-2 max-w-[120px] sm:max-w-[200px] md:max-w-none">
+                            {isEditingName ? (
+                                <input
+                                    autoFocus
+                                    value={boardName}
+                                    onChange={(e) => setBoardName(e.target.value)}
+                                    onBlur={() => {
+                                        setIsEditingName(false);
+                                        saveWhiteboard();
                                     }}
-                                    className="hover:bg-slate-100 dark:hover:bg-slate-800"
-                                >
-                                    <ArrowUp className="h-4 w-4" />
-                                </Button>
-                            </TooltipTrigger>
-                            <TooltipContent side="right">
-                                <p>Bring to Front</p>
-                            </TooltipContent>
-                        </Tooltip>
-
-                        <Tooltip>
-                            <TooltipTrigger asChild>
-                                <Button
-                                    variant="ghost"
-                                    size="icon"
-                                    onClick={() => {
-                                        const canvas = fabricCanvasRef.current;
-                                        if (!canvas) return;
-                                        const activeObjects = canvas.getActiveObjects();
-                                        activeObjects.forEach(obj => canvas.sendObjectToBack(obj));
-                                        // Ensure connectors stay at the very back
-                                        canvas.getObjects().forEach(obj => {
-                                            if (connectorRef.current.isConnector(obj)) {
-                                                canvas.sendObjectToBack(obj);
-                                            }
-                                        });
-                                        canvas.renderAll();
-                                    }}
-                                    className="hover:bg-slate-100 dark:hover:bg-slate-800"
-                                >
-                                    <ArrowDown className="h-4 w-4" />
-                                </Button>
-                            </TooltipTrigger>
-                            <TooltipContent side="right">
-                                <p>Send to Back</p>
-                            </TooltipContent>
-                        </Tooltip>
-
-                        <Tooltip>
-                            <TooltipTrigger asChild>
-                                <Button
-                                    variant="ghost"
-                                    size="icon"
-                                    onClick={handleDownload}
-                                    className="hover:bg-slate-100 dark:hover:bg-slate-800"
-                                >
-                                    <Download className="h-4 w-4" />
-                                </Button>
-                            </TooltipTrigger>
-                            <TooltipContent side="right">
-                                <p>Download</p>
-                            </TooltipContent>
-                        </Tooltip>
-
-                        <Tooltip>
-                            <TooltipTrigger asChild>
-                                <Button
-                                    variant="ghost"
-                                    size="icon"
-                                    onClick={() => {
-                                        const canvas = fabricCanvasRef.current;
-                                        if (!canvas) return;
-                                        const activeObjects = canvas.getActiveObjects();
-                                        if (activeObjects.length > 0) {
-                                            activeObjects.forEach((obj) => canvas.remove(obj));
-                                            canvas.discardActiveObject();
-                                            canvas.renderAll();
+                                    onKeyDown={(e) => {
+                                        if (e.key === 'Enter') {
+                                            setIsEditingName(false);
+                                            saveWhiteboard();
                                         }
                                     }}
-                                    className="hover:bg-red-100 dark:hover:bg-red-900/20 hover:text-red-600"
+                                    className="bg-slate-100 dark:bg-slate-800 px-2 py-1 rounded text-sm font-semibold outline-none focus:ring-2 focus:ring-blue-500 w-full"
+                                />
+                            ) : (
+                                <h1
+                                    className="text-sm font-semibold text-slate-800 dark:text-slate-100 cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-800 px-2 py-1 rounded flex items-center gap-2 truncate"
+                                    onClick={() => setIsEditingName(true)}
                                 >
-                                    <Trash2 className="h-4 w-4" />
-                                </Button>
-                            </TooltipTrigger>
-                            <TooltipContent side="right">
-                                <p>Delete Selected</p>
-                            </TooltipContent>
-                        </Tooltip>
-
-                        <Tooltip>
-                            <TooltipTrigger asChild>
-                                <Button
-                                    variant="ghost"
-                                    size="icon"
-                                    onClick={handleClear}
-                                    className="hover:bg-red-100 dark:hover:bg-red-900/20 hover:text-red-600"
-                                >
-                                    <Maximize className="h-4 w-4 rotate-45" />
-                                </Button>
-                            </TooltipTrigger>
-                            <TooltipContent side="right">
-                                <p>Clear Canvas</p>
-                            </TooltipContent>
-                        </Tooltip>
-                    </TooltipProvider>
-                </div>
-            </Card>
-
-            {/* Canvas Area */}
-            <div className="flex-1 relative overflow-hidden">
-                <canvas ref={canvasRef} className="shadow-inner" />
-
-                {/* Connector Popup */}
-                {selectedConnector && (
-                    <Card
-                        className="absolute p-3 flex flex-col gap-3 shadow-2xl border-slate-200 dark:border-slate-700 bg-white/90 dark:bg-slate-900/90 backdrop-blur-md z-50"
-                        style={{
-                            left: popupPosition.left,
-                            top: popupPosition.top,
-                            transform: 'translate(-50%, -100%)',
-                            marginTop: '-10px'
-                        }}
-                    >
-                        <div className="flex flex-col gap-2 min-w-[200px]">
-                            <p className="text-xs font-medium text-slate-600 dark:text-slate-400">Connector Width</p>
-                            <Slider
-                                value={[selectedConnector.strokeWidth || 2]}
-                                min={1}
-                                max={10}
-                                step={1}
-                                onValueChange={([val]) => handleConnectorWidthChange(val)}
-                            />
-                            <Separator className="my-1" />
-                            <p className="text-xs font-medium text-slate-600 dark:text-slate-400">Label</p>
-                            <input
-                                type="text"
-                                value={connectorLabel}
-                                onChange={(e) => handleConnectorLabelChange(e.target.value)}
-                                className="text-sm p-1 rounded border border-slate-200 dark:border-slate-700 bg-transparent outline-none focus:ring-1 focus:ring-blue-500"
-                                placeholder="Enter label..."
-                            />
+                                    <span className="truncate">{boardName}</span>
+                                    <Edit2 className="h-3 w-3 text-slate-400 shrink-0" />
+                                </h1>
+                            )}
                         </div>
-                    </Card>
-                )}
+                        <Button
+                            variant="ghost"
+                            size="icon"
+                            onClick={createNewBoard}
+                            className="text-slate-500 hover:text-blue-600"
+                            title="Create New Whiteboard"
+                        >
+                            <Plus className="h-5 w-5" />
+                        </Button>
+                    </div>
 
-                {/* Bottom Controls */}
-                <div className="absolute bottom-6 left-1/2 -translate-x-1/2 flex items-center gap-2 p-2 rounded-full bg-white/80 dark:bg-slate-900/80 backdrop-blur-lg shadow-2xl border border-slate-200 dark:border-slate-700">
+                    <div className="flex items-center gap-1 sm:gap-2">
+                        <div className="flex items-center gap-0.5 sm:gap-1 bg-slate-100 dark:bg-slate-800 p-1 rounded-lg">
+                            <Button
+                                variant="ghost"
+                                size="sm"
+                                onClick={handleUndo}
+                                className="h-8 w-8 sm:w-auto sm:px-2 text-slate-600 dark:text-slate-400"
+                            >
+                                <Undo2 className="h-4 w-4" />
+                            </Button>
+                            <Separator orientation="vertical" className="h-4 hidden sm:block" />
+                            <Button
+                                variant="ghost"
+                                size="sm"
+                                onClick={handleZoomOut}
+                                className="h-8 w-8 sm:w-auto sm:px-2 text-slate-600 dark:text-slate-400"
+                            >
+                                <ZoomOut className="h-4 w-4" />
+                            </Button>
+                            <span className="text-[10px] sm:text-xs font-medium text-slate-500 min-w-[2.5rem] sm:min-w-[3rem] text-center">
+                                {Math.round((fabricCanvasRef.current?.getZoom() || 1) * 100)}%
+                            </span>
+                            <Button
+                                variant="ghost"
+                                size="sm"
+                                onClick={handleZoomIn}
+                                className="h-8 w-8 sm:w-auto sm:px-2 text-slate-600 dark:text-slate-400"
+                            >
+                                <ZoomIn className="h-4 w-4" />
+                            </Button>
+                        </div>
+                        <Button
+                            variant="default"
+                            size="sm"
+                            onClick={saveWhiteboard}
+                            disabled={isSaving}
+                            className="bg-blue-600 hover:bg-blue-700 text-white gap-2 h-8 sm:h-9 px-2 sm:px-4"
+                        >
+                            {isSaving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Cloud className="h-4 w-4" />}
+                            <span className="hidden sm:inline">Save</span>
+                        </Button>
+                    </div>
+                </div>
+
+                <div className="flex-1 flex overflow-hidden relative">
+                    {/* Floating Toolbar */}
+                    <Card className="absolute left-2 sm:left-4 top-1/2 -translate-y-1/2 p-1 sm:p-2 flex flex-col gap-1 sm:gap-2 shadow-2xl border-slate-200 dark:border-slate-700 bg-white/90 dark:bg-slate-900/90 backdrop-blur-lg z-30 scale-90 sm:scale-100 origin-left">
+                        <TooltipProvider>
+                            <div className="flex flex-col gap-1">
+                                {tools.map((tool) => (
+                                    <Tooltip key={tool.id}>
+                                        <TooltipTrigger asChild>
+                                            <Button
+                                                variant={activeTool === tool.id ? 'default' : 'ghost'}
+                                                size="icon"
+                                                onClick={() => handleToolChange(tool.id)}
+                                                className={`h-10 w-10 transition-all ${activeTool === tool.id
+                                                    ? 'bg-blue-600 text-white shadow-lg'
+                                                    : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
+                                                    }`}
+                                            >
+                                                <tool.icon className="h-5 w-5" />
+                                            </Button>
+                                        </TooltipTrigger>
+                                        <TooltipContent side="right">
+                                            <p>{tool.label}</p>
+                                        </TooltipContent>
+                                    </Tooltip>
+                                ))}
+                            </div>
+
+                            <Separator />
+
+                            <div className="flex flex-col gap-2 p-1">
+                                <Popover>
+                                    <PopoverTrigger asChild>
+                                        <button
+                                            className="w-8 h-8 rounded-full border-2 border-white shadow-sm ring-1 ring-slate-200"
+                                            style={{ backgroundColor: strokeColor }}
+                                        />
+                                    </PopoverTrigger>
+                                    <PopoverContent className="w-64" side="right">
+                                        <div className="grid grid-cols-6 gap-2">
+                                            {COLORS.map((color) => (
+                                                <button
+                                                    key={color}
+                                                    className="w-8 h-8 rounded-md border border-slate-200 hover:scale-110 transition-transform"
+                                                    style={{ backgroundColor: color }}
+                                                    onClick={() => setStrokeColor(color)}
+                                                />
+                                            ))}
+                                        </div>
+                                    </PopoverContent>
+                                </Popover>
+
+                                <Popover>
+                                    <PopoverTrigger asChild>
+                                        <button
+                                            className="w-8 h-8 rounded-full border-2 border-white shadow-sm ring-1 ring-slate-200"
+                                            style={{ backgroundColor: fillColor }}
+                                        />
+                                    </PopoverTrigger>
+                                    <PopoverContent className="w-64" side="right">
+                                        <div className="grid grid-cols-6 gap-2">
+                                            {COLORS.map((color) => (
+                                                <button
+                                                    key={color}
+                                                    className="w-8 h-8 rounded-md border border-slate-200 hover:scale-110 transition-transform"
+                                                    style={{ backgroundColor: color }}
+                                                    onClick={() => setFillColor(color)}
+                                                />
+                                            ))}
+                                        </div>
+                                    </PopoverContent>
+                                </Popover>
+                            </div>
+
+                            <Separator />
+
+                            <div className="flex flex-col gap-1">
+                                <Tooltip>
+                                    <TooltipTrigger asChild>
+                                        <Button
+                                            variant="ghost"
+                                            size="icon"
+                                            onClick={() => {
+                                                const canvas = fabricCanvasRef.current;
+                                                if (!canvas) return;
+                                                const activeObjects = canvas.getActiveObjects();
+                                                if (activeObjects.length > 0) {
+                                                    activeObjects.forEach((obj) => canvas.remove(obj));
+                                                    canvas.discardActiveObject();
+                                                    canvas.renderAll();
+                                                }
+                                            }}
+                                            className="h-10 w-10 text-slate-600 dark:text-slate-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-900/20"
+                                        >
+                                            <Trash2 className="h-5 w-5" />
+                                        </Button>
+                                    </TooltipTrigger>
+                                    <TooltipContent side="right">
+                                        <p>Delete Selected</p>
+                                    </TooltipContent>
+                                </Tooltip>
+
+                                <Tooltip>
+                                    <TooltipTrigger asChild>
+                                        <Button
+                                            variant="ghost"
+                                            size="icon"
+                                            onClick={handleDownload}
+                                            className="h-10 w-10 text-slate-600 dark:text-slate-400"
+                                        >
+                                            <Download className="h-5 w-5" />
+                                        </Button>
+                                    </TooltipTrigger>
+                                    <TooltipContent side="right">
+                                        <p>Download as Image</p>
+                                    </TooltipContent>
+                                </Tooltip>
+                            </div>
+                        </TooltipProvider>
+                    </Card>
+
+                    {/* Canvas Area */}
+                    <div ref={containerRef} className="flex-1 relative overflow-hidden bg-slate-50 dark:bg-slate-950">
+                        <canvas ref={canvasRef} />
+
+                        {/* Connector Popup */}
+                        {selectedConnector && (
+                            <Card
+                                ref={connectorPopupRef}
+                                className="absolute p-3 flex flex-col gap-3 shadow-2xl border-slate-200 dark:border-slate-700 bg-white/90 dark:bg-slate-900/90 backdrop-blur-md z-50"
+                                style={{
+                                    left: popupPosition.left,
+                                    top: popupPosition.top,
+                                    transform: 'translate(-50%, -100%)',
+                                    marginTop: '-10px'
+                                }}
+                            >
+                                <div className="flex flex-col gap-2 min-w-[200px]">
+                                    <div className="flex items-center justify-between mb-1">
+                                        <p className="text-xs font-semibold text-slate-700 dark:text-slate-300">Edit Connector</p>
+                                        <button
+                                            onClick={() => setSelectedConnector(null)}
+                                            className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                                        >
+                                            <X className="h-4 w-4" />
+                                        </button>
+                                    </div>
+                                    <p className="text-xs font-medium text-slate-600 dark:text-slate-400">Connector Width</p>
+                                    <Slider
+                                        value={[selectedConnector.strokeWidth || 2]}
+                                        min={1}
+                                        max={10}
+                                        step={1}
+                                        onValueChange={([val]) => handleConnectorWidthChange(val)}
+                                    />
+                                    <Separator className="my-1" />
+                                    <p className="text-xs font-medium text-slate-600 dark:text-slate-400">Label</p>
+                                    <input
+                                        type="text"
+                                        value={connectorLabel}
+                                        onChange={(e) => handleConnectorLabelChange(e.target.value)}
+                                        className="text-sm p-1 rounded border border-slate-200 dark:border-slate-700 bg-transparent outline-none focus:ring-1 focus:ring-blue-500"
+                                        placeholder="Enter label..."
+                                    />
+                                </div>
+                            </Card>
+                        )}
+
+                        {/* Object Toolbar */}
+                        {selectedObject && !selectedConnector && (
+                            <Card
+                                className="absolute p-3 flex gap-3 shadow-2xl border-slate-200 dark:border-slate-700 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md z-50"
+                                style={{
+                                    left: objectToolbarPosition.left,
+                                    top: objectToolbarPosition.top,
+                                    transform: 'translate(-50%, -100%)',
+                                    marginTop: '-10px'
+                                }}
+                            >
+                                <div className="flex items-center gap-3">
+                                    {/* Fill Color */}
+                                    <div className="flex flex-col gap-1">
+                                        <p className="text-[10px] font-medium text-slate-500 dark:text-slate-400 text-center">Fill</p>
+                                        <Popover>
+                                            <PopoverTrigger asChild>
+                                                <button
+                                                    className="w-8 h-8 rounded-md border-2 border-white shadow-sm ring-1 ring-slate-200 hover:scale-110 transition-transform"
+                                                    style={{ backgroundColor: (selectedObject as any).fill || '#3b82f6' }}
+                                                />
+                                            </PopoverTrigger>
+                                            <PopoverContent className="w-64" side="bottom">
+                                                <div className="grid grid-cols-6 gap-2">
+                                                    {COLORS.map((color) => (
+                                                        <button
+                                                            key={color}
+                                                            className="w-8 h-8 rounded-md border border-slate-200 hover:scale-110 transition-transform"
+                                                            style={{ backgroundColor: color }}
+                                                            onClick={() => changeObjectFillColor(color)}
+                                                        />
+                                                    ))}
+                                                </div>
+                                            </PopoverContent>
+                                        </Popover>
+                                    </div>
+
+                                    {/* Stroke Color */}
+                                    <div className="flex flex-col gap-1">
+                                        <p className="text-[10px] font-medium text-slate-500 dark:text-slate-400 text-center">Border</p>
+                                        <Popover>
+                                            <PopoverTrigger asChild>
+                                                <button
+                                                    className="w-8 h-8 rounded-md border-2 border-white shadow-sm ring-1 ring-slate-200 hover:scale-110 transition-transform"
+                                                    style={{ backgroundColor: (selectedObject as any).stroke || '#000000' }}
+                                                />
+                                            </PopoverTrigger>
+                                            <PopoverContent className="w-64" side="bottom">
+                                                <div className="grid grid-cols-6 gap-2">
+                                                    {COLORS.map((color) => (
+                                                        <button
+                                                            key={color}
+                                                            className="w-8 h-8 rounded-md border border-slate-200 hover:scale-110 transition-transform"
+                                                            style={{ backgroundColor: color }}
+                                                            onClick={() => changeObjectStrokeColor(color)}
+                                                        />
+                                                    ))}
+                                                </div>
+                                            </PopoverContent>
+                                        </Popover>
+                                    </div>
+
+                                    <Separator orientation="vertical" className="h-12" />
+
+                                    {/* Object Info */}
+                                    <div className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-400">
+                                        <div className="flex flex-col gap-0.5">
+                                            <div className="flex items-center gap-1">
+                                                <span className="font-medium">W:</span>
+                                                <span className="font-mono">{objectInfo.width}px</span>
+                                            </div>
+                                            <div className="flex items-center gap-1">
+                                                <span className="font-medium">H:</span>
+                                                <span className="font-mono">{objectInfo.height}px</span>
+                                            </div>
+                                        </div>
+                                        <Separator orientation="vertical" className="h-8" />
+                                        <div className="flex flex-col gap-0.5">
+                                            <div className="flex items-center gap-1">
+                                                <span className="font-medium">X:</span>
+                                                <span className="font-mono">{objectInfo.x}px</span>
+                                            </div>
+                                            <div className="flex items-center gap-1">
+                                                <span className="font-medium">Y:</span>
+                                                <span className="font-mono">{objectInfo.y}px</span>
+                                            </div>
+                                        </div>
+                                    </div>
+                                </div>
+                            </Card>
+                        )}
+                    </div>
                 </div>
             </div>
         </div>

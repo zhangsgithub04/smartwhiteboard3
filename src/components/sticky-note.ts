@@ -1,10 +1,10 @@
-import { Group, Rect, IText, FabricObjectProps, GroupProps } from 'fabric';
+import { Group, Rect, Textbox, FabricObjectProps, GroupProps, classRegistry } from 'fabric';
 
 export class StickyNote extends Group {
     static type = 'sticky-note';
 
     private background: Rect;
-    private text: IText;
+    private textElement: Textbox;
 
     constructor(text: string = 'Sticky Note', options: Partial<GroupProps> = {}) {
         const width = options.width || 200;
@@ -32,7 +32,7 @@ export class StickyNote extends Group {
             } as any
         });
 
-        const textElement = new IText(text, {
+        const textElement = new Textbox(text, {
             fontSize: 18,
             fontFamily: 'Inter, sans-serif',
             textAlign: 'center',
@@ -42,23 +42,34 @@ export class StickyNote extends Group {
             top: 0,
             width: Math.max(width - 40, 1),
             splitByGrapheme: true,
-            fill: '#422006', // Dark brown for yellow sticky
+            fill: '#422006',
         });
 
+        // Remove layoutManager from options to prevent conflicts
+        const { layoutManager, ...cleanOptions } = options as any;
+
         super([background, textElement], {
-            ...options,
+            ...cleanOptions,
             originX: 'center',
             originY: 'center',
-            subTargetCheck: false, // Prevent selecting sub-objects directly
+            subTargetCheck: false,
             interactive: true,
+            layout: 'fixed' as any,
         });
+
+        // Manually set layout to prevent layoutManager errors
+        (this as any).layoutManager = {
+            performLayout: () => { },
+            getLayoutResult: () => ({ center: { x: 0, y: 0 }, size: { x: this.width || 0, y: this.height || 0 } }),
+            toObject: () => ({ type: 'fixed' })
+        };
 
         this.type = 'sticky-note';
         this.background = background;
-        this.text = textElement;
-        this.text.set({
-            selectable: false, // Prevent moving text separately
-            evented: false,    // Let the group handle events
+        this.textElement = textElement;
+        this.textElement.set({
+            selectable: false,
+            evented: false,
             hasControls: false,
             hasBorders: false,
         });
@@ -67,7 +78,6 @@ export class StickyNote extends Group {
             evented: false,
         });
 
-        // Ensure text stays centered when resized
         this.on('scaling', () => {
             this.rescale();
         });
@@ -77,9 +87,7 @@ export class StickyNote extends Group {
         const width = this.getScaledWidth();
         const height = this.getScaledHeight();
 
-        // We don't want the text to look stretched, so we reset its scale and re-center
-        // Since the group and children are center-origined, left/top 0 is the center.
-        this.text.set({
+        this.textElement.set({
             left: 0,
             top: 0,
             scaleX: 1 / this.scaleX!,
@@ -92,18 +100,15 @@ export class StickyNote extends Group {
         const canvas = this.canvas;
         if (!canvas) return;
 
-        // Ensure the text object is selectable for editing
-        this.text.selectable = true;
-        this.text.evented = true;
+        this.textElement.selectable = true;
+        this.textElement.evented = true;
 
-        // Set the text as the active object
-        canvas.setActiveObject(this.text);
-        this.text.enterEditing();
-        this.text.selectAll();
+        canvas.setActiveObject(this.textElement);
+        this.textElement.enterEditing();
+        this.textElement.selectAll();
         canvas.renderAll();
 
-        // When editing is finished, select the group again
-        this.text.once('editing:exited', () => {
+        this.textElement.once('editing:exited', () => {
             canvas.setActiveObject(this);
             canvas.renderAll();
         });
@@ -113,7 +118,31 @@ export class StickyNote extends Group {
         return this.background;
     }
 
-    public getText(): IText {
-        return this.text;
+    public getText(): Textbox {
+        return this.textElement;
+    }
+
+    // @ts-ignore
+    toObject(propertiesToInclude: any[] = []) {
+        // Ensure layoutManager has toObject before calling super.toObject
+        if ((this as any).layoutManager && typeof (this as any).layoutManager.toObject !== 'function') {
+            (this as any).layoutManager.toObject = () => ({ type: 'fixed' });
+        }
+        return super.toObject([...propertiesToInclude, 'data']);
+    }
+
+    static async fromObject(object: any) {
+        const objects = await Promise.all(object.objects.map((obj: any) => (classRegistry.getClass(obj.type) as any).fromObject(obj)));
+        const sticky = new StickyNote((objects[1] as Textbox).text, object);
+        sticky.set(object);
+        // Ensure layout manager is set
+        (sticky as any).layoutManager = {
+            performLayout: () => { },
+            getLayoutResult: () => ({ center: { x: 0, y: 0 }, size: { x: sticky.width || 0, y: sticky.height || 0 } }),
+            toObject: () => ({ type: 'fixed' })
+        };
+        return sticky;
     }
 }
+
+classRegistry.setClass(StickyNote);

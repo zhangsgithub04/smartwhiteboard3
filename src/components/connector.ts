@@ -1,4 +1,4 @@
-import { FabricObject, Path, Point, util, Triangle, Group, IText, Rect } from 'fabric';
+import { FabricObject, Path, Point, util, Triangle, Group, IText, Rect, ActiveSelection } from 'fabric';
 
 export interface ConnectorData {
     sourceObject: FabricObject;
@@ -96,18 +96,19 @@ export class Connector {
             stroke: strokeColor,
             strokeWidth: strokeWidth,
             fill: '',
-            selectable: true,
-            evented: true,
+            selectable: false,
+            evented: false,
             hasControls: false,
-            hasBorders: true,
+            hasBorders: false,
             lockMovementX: true,
             lockMovementY: true,
             lockScalingX: true,
             lockScalingY: true,
             lockRotation: true,
-            perPixelTargetFind: true,
+            perPixelTargetFind: false,
             targetFindTolerance: 4,
-            data: { isConnector: true }
+            data: { isConnector: true },
+            excludeFromExport: true
         });
 
         const angle = Math.atan2(pEnd.y - curve.cp2.y, pEnd.x - curve.cp2.x) * 180 / Math.PI;
@@ -124,7 +125,8 @@ export class Connector {
             angle: angle + 90,
             selectable: false,
             evented: false,
-            data: { isConnectorHead: true }
+            data: { isConnectorHead: true },
+            excludeFromExport: true
         });
 
         const connection: ConnectorData = {
@@ -183,6 +185,12 @@ export class Connector {
         });
         line.setCoords();
 
+        // If the line is part of a selection, we need to make sure it doesn't get offset
+        if ((line as any).group) {
+            (line as any).group.setCoords();
+        }
+        if (line.canvas) line.canvas.requestRenderAll();
+
         const angle = Math.atan2(pEnd.y - curve.cp2.y, pEnd.x - curve.cp2.x) * 180 / Math.PI;
         const headSize = 10 + (line.strokeWidth || 2);
 
@@ -206,26 +214,33 @@ export class Connector {
     }
 
     /**
-     * Update connections for a specific object
+     * Update connections for a specific object or a selection of objects
      */
     updateConnectorsForObject(obj: FabricObject) {
+        // More robust check for selection
+        const isSelection = obj.type === 'activeSelection' || obj instanceof ActiveSelection;
+        const objects = isSelection ? (obj as any).getObjects() : [obj];
+
         this.connections.forEach(conn => {
-            if (conn.sourceObject === obj || conn.targetObject === obj) {
+            if (objects.includes(conn.sourceObject) || objects.includes(conn.targetObject) || objects.includes(conn.line)) {
                 this.updateConnection(conn);
             }
         });
     }
 
     /**
-     * Remove a connector
+     * Remove a connector by any of its parts (line, head, or label)
      */
-    removeConnector(line: Path) {
-        const index = this.connections.findIndex(c => c.line === line);
+    removeConnector(part: FabricObject) {
+        const index = this.connections.findIndex(c => c.line === part || c.head === part || c.label === part);
         if (index > -1) {
             const conn = this.connections[index];
-            if (line.canvas) {
-                line.canvas.remove(conn.head);
-                if (conn.label) line.canvas.remove(conn.label);
+            const canvas = conn.line.canvas || conn.head.canvas || (conn.label && conn.label.canvas);
+
+            if (canvas) {
+                if (conn.line !== part) canvas.remove(conn.line);
+                if (conn.head !== part) canvas.remove(conn.head);
+                if (conn.label && conn.label !== part) canvas.remove(conn.label);
             }
             this.connections.splice(index, 1);
         }
@@ -247,10 +262,13 @@ export class Connector {
     }
 
     /**
-     * Check if an object is a connector line
+     * Check if an object is a connector part (line, head, or label)
      */
-    isConnector(obj: FabricObject): boolean {
-        return obj instanceof Path && (obj as any).data?.isConnector === true;
+    isConnector(obj: FabricObject | null | undefined): boolean {
+        if (!obj) return false;
+        return (obj as any).data?.isConnector === true ||
+            (obj as any).data?.isConnectorHead === true ||
+            (obj as any).data?.isConnectorLabel === true;
     }
 
     /**
@@ -261,10 +279,10 @@ export class Connector {
     }
 
     /**
-     * Get connection for a line
+     * Get connection for any part (line, head, or label)
      */
-    getConnection(line: Path) {
-        return this.connections.find(c => c.line === line);
+    getConnection(part: FabricObject) {
+        return this.connections.find(c => c.line === part || c.head === part || c.label === part);
     }
 
     /**
@@ -310,12 +328,36 @@ export class Connector {
             originX: 'center',
             originY: 'center',
             selectable: false,
-            evented: false
+            evented: false,
         });
+        (label as any).data = { isConnectorLabel: true };
+        label.excludeFromExport = true;
 
         conn.label = label;
         canvas.add(label);
         this.updateConnection(conn);
         canvas.bringObjectToFront(label);
+    }
+
+    /**
+     * Get metadata for all connections for persistence
+     */
+    getMetadata() {
+        return this.connections.map(conn => ({
+            sourceId: (conn.sourceObject as any).data?.uid,
+            targetId: (conn.targetObject as any).data?.uid,
+            sourcePort: conn.sourcePort,
+            targetPort: conn.targetPort,
+            strokeColor: conn.line.stroke,
+            strokeWidth: conn.line.strokeWidth,
+            label: conn.label ? (conn.label.getObjects()[1] as IText).text : undefined
+        }));
+    }
+
+    /**
+     * Clear all connections (used before loading)
+     */
+    clear() {
+        this.connections = [];
     }
 }
