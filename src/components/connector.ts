@@ -105,6 +105,8 @@ export class Connector {
             lockScalingX: true,
             lockScalingY: true,
             lockRotation: true,
+            lockSkewingX: true,
+            lockSkewingY: true,
             perPixelTargetFind: false,
             targetFindTolerance: 4,
             data: { isConnector: true },

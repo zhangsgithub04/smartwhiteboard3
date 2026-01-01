@@ -116,6 +116,28 @@ export default function Whiteboard() {
     useEffect(() => { isDrawingRef.current = isDrawing; }, [isDrawing]);
     useEffect(() => { connectorSourceRef.current = connectorSource; }, [connectorSource]);
 
+    // Update connector selectability when tool changes
+    useEffect(() => {
+        if (!fabricCanvasRef.current) return;
+        const canvas = fabricCanvasRef.current;
+        const objects = canvas.getObjects();
+
+        objects.forEach(obj => {
+            if (connectorRef.current.isConnector(obj) && obj instanceof Path) {
+                // Only update the line part of the connector
+                const isConnectorLine = (obj as any).data?.isConnector === true;
+                if (isConnectorLine) {
+                    obj.set({
+                        selectable: activeTool === 'select',
+                        evented: true,
+                        hoverCursor: activeTool === 'select' ? 'pointer' : 'default'
+                    });
+                }
+            }
+        });
+        canvas.requestRenderAll();
+    }, [activeTool]);
+
     // Helper for rendering connector ports
     const renderPort = (ctx: CanvasRenderingContext2D, left: number, top: number, styleOverride: any, fabricObject: FabricObject) => {
         ctx.save();
@@ -560,7 +582,14 @@ export default function Whiteboard() {
                     hasControls: false,
                     hasBorders: false,
                     lockMovementX: true,
-                    lockMovementY: true
+                    lockMovementY: true,
+                    lockScalingX: true,
+                    lockScalingY: true,
+                    lockRotation: true,
+                    lockSkewingX: true,
+                    lockSkewingY: true,
+                    hoverCursor: 'pointer',
+                    moveCursor: 'default'
                 });
             }
             return;
@@ -650,7 +679,14 @@ export default function Whiteboard() {
 
         // Prevent connector movement - block the transform before it happens
         canvas.on('before:transform', (e: any) => {
-            if (e.transform?.target && connectorRef.current.isConnector(e.transform.target)) {
+            const target = e.transform?.target;
+            if (!target) return;
+
+            const isConnector = connectorRef.current.isConnector(target);
+            const isConnectorGroup = target.type === 'activeSelection' &&
+                (target as any).getObjects().every((obj: any) => connectorRef.current.isConnector(obj));
+
+            if (isConnector || isConnectorGroup) {
                 const action = e.transform.action;
                 if (action === 'drag') {
                     return false;
@@ -668,6 +704,11 @@ export default function Whiteboard() {
                     hasBorders: false,
                     lockMovementX: true,
                     lockMovementY: true,
+                    lockScalingX: true,
+                    lockScalingY: true,
+                    lockRotation: true,
+                    lockSkewingX: true,
+                    lockSkewingY: true,
                 });
             }
         });
@@ -741,6 +782,40 @@ export default function Whiteboard() {
 
         // Handle selection for object toolbar
         const handleSelection = (e: any) => {
+            const selection = e.selected || [];
+            const connectors = selection.filter((obj: any) => connectorRef.current.isConnector(obj));
+            const others = selection.filter((obj: any) => !connectorRef.current.isConnector(obj));
+
+            if (connectors.length > 0) {
+                // We need to handle this on the next tick to ensure the selection is fully established
+                setTimeout(() => {
+                    const activeObj = canvas.getActiveObject();
+                    if (activeObj && activeObj.type === 'activeSelection') {
+                        if (others.length > 0) {
+                            // Mixed selection: Remove connectors from the selection
+                            // This ensures that moving the selection only moves the shapes,
+                            // and the connectors update automatically to follow them.
+                            connectors.forEach((c: any) => {
+                                (activeObj as any).removeWithUpdate(c);
+                            });
+                        } else {
+                            // Only connectors selected: Lock the group movement
+                            // This prevents dragging a group of connectors away from their objects
+                            activeObj.set({
+                                lockMovementX: true,
+                                lockMovementY: true,
+                                lockScalingX: true,
+                                lockScalingY: true,
+                                lockRotation: true,
+                                lockSkewingX: true,
+                                lockSkewingY: true,
+                            });
+                        }
+                        canvas.requestRenderAll();
+                    }
+                }, 0);
+            }
+
             const obj = e.selected?.[0] || e.target;
             if (obj && !connectorRef.current.isConnector(obj)) {
                 setSelectedObject(obj);
