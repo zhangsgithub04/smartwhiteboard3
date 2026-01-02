@@ -1,10 +1,12 @@
 import { FabricObject, Path, Point, util, Triangle, Group, IText, Rect, ActiveSelection } from 'fabric';
 
 export interface ConnectorData {
-    sourceObject: FabricObject;
-    targetObject: FabricObject;
-    sourcePort: { x: number; y: number };
-    targetPort: { x: number; y: number };
+    sourceObject?: FabricObject;
+    targetObject?: FabricObject;
+    sourcePort?: { x: number; y: number };
+    targetPort?: { x: number; y: number };
+    startPoint?: { x: number; y: number };
+    endPoint?: { x: number; y: number };
     line: Path;
     head: Triangle;
     label?: Group;
@@ -67,28 +69,49 @@ export class Connector {
     /**
      * Create a connector between two objects at specific ports
      */
+    /**
+     * Create a connector between two objects/points
+     */
     createConnector(
-        source: FabricObject,
-        target: FabricObject,
-        sourcePort: { x: number; y: number },
-        targetPort: { x: number; y: number },
+        source: FabricObject | null,
+        target: FabricObject | null,
+        sourcePort: { x: number; y: number } | null,
+        targetPort: { x: number; y: number } | null,
+        startPoint: { x: number; y: number } | null,
+        endPoint: { x: number; y: number } | null,
         strokeColor: string = '#000000',
         strokeWidth: number = 2
     ): ConnectorData {
-        const sMatrix = source.calcTransformMatrix();
-        const tMatrix = target.calcTransformMatrix();
+        let pStart: Point;
+        let pEnd: Point;
+        let n1 = { x: 0, y: 0 };
+        let n2 = { x: 0, y: 0 };
 
-        const pStart = util.transformPoint(
-            new Point(sourcePort.x * source.width!, sourcePort.y * source.height!),
-            sMatrix
-        );
-        const pEnd = util.transformPoint(
-            new Point(targetPort.x * target.width!, targetPort.y * target.height!),
-            tMatrix
-        );
+        if (source && sourcePort) {
+            const sMatrix = source.calcTransformMatrix();
+            pStart = util.transformPoint(
+                new Point(sourcePort.x * source.width!, sourcePort.y * source.height!),
+                sMatrix
+            );
+            n1 = this.getPortNormal(sourcePort.x, sourcePort.y);
+        } else if (startPoint) {
+            pStart = new Point(startPoint.x, startPoint.y);
+        } else {
+            throw new Error("Invalid source for connector");
+        }
 
-        const n1 = this.getPortNormal(sourcePort.x, sourcePort.y);
-        const n2 = this.getPortNormal(targetPort.x, targetPort.y);
+        if (target && targetPort) {
+            const tMatrix = target.calcTransformMatrix();
+            pEnd = util.transformPoint(
+                new Point(targetPort.x * target.width!, targetPort.y * target.height!),
+                tMatrix
+            );
+            n2 = this.getPortNormal(targetPort.x, targetPort.y);
+        } else if (endPoint) {
+            pEnd = new Point(endPoint.x, endPoint.y);
+        } else {
+            throw new Error("Invalid target for connector");
+        }
 
         const curve = this.getCurveData(pStart, pEnd, n1, n2);
 
@@ -132,10 +155,12 @@ export class Connector {
         });
 
         const connection: ConnectorData = {
-            sourceObject: source,
-            targetObject: target,
-            sourcePort,
-            targetPort,
+            sourceObject: source || undefined,
+            targetObject: target || undefined,
+            sourcePort: sourcePort || undefined,
+            targetPort: targetPort || undefined,
+            startPoint: startPoint || undefined,
+            endPoint: endPoint || undefined,
             line,
             head
         };
@@ -157,22 +182,38 @@ export class Connector {
      * Update a specific connection
      */
     private updateConnection(conn: ConnectorData) {
-        const { sourceObject, targetObject, sourcePort, targetPort, line, head, label } = conn;
+        const { sourceObject, targetObject, sourcePort, targetPort, startPoint, endPoint, line, head, label } = conn;
 
-        const sMatrix = sourceObject.calcTransformMatrix();
-        const tMatrix = targetObject.calcTransformMatrix();
+        let pStart: Point;
+        let pEnd: Point;
+        let n1 = { x: 0, y: 0 };
+        let n2 = { x: 0, y: 0 };
 
-        const pStart = util.transformPoint(
-            new Point(sourcePort.x * sourceObject.width!, sourcePort.y * sourceObject.height!),
-            sMatrix
-        );
-        const pEnd = util.transformPoint(
-            new Point(targetPort.x * targetObject.width!, targetPort.y * targetObject.height!),
-            tMatrix
-        );
+        if (sourceObject && sourcePort) {
+            const sMatrix = sourceObject.calcTransformMatrix();
+            pStart = util.transformPoint(
+                new Point(sourcePort.x * sourceObject.width!, sourcePort.y * sourceObject.height!),
+                sMatrix
+            );
+            n1 = this.getPortNormal(sourcePort.x, sourcePort.y);
+        } else if (startPoint) {
+            pStart = new Point(startPoint.x, startPoint.y);
+        } else {
+            return; // Invalid state
+        }
 
-        const n1 = this.getPortNormal(sourcePort.x, sourcePort.y);
-        const n2 = this.getPortNormal(targetPort.x, targetPort.y);
+        if (targetObject && targetPort) {
+            const tMatrix = targetObject.calcTransformMatrix();
+            pEnd = util.transformPoint(
+                new Point(targetPort.x * targetObject.width!, targetPort.y * targetObject.height!),
+                tMatrix
+            );
+            n2 = this.getPortNormal(targetPort.x, targetPort.y);
+        } else if (endPoint) {
+            pEnd = new Point(endPoint.x, endPoint.y);
+        } else {
+            return; // Invalid state
+        }
 
         const curve = this.getCurveData(pStart, pEnd, n1, n2);
 
@@ -346,10 +387,12 @@ export class Connector {
      */
     getMetadata() {
         return this.connections.map(conn => ({
-            sourceId: (conn.sourceObject as any).data?.uid,
-            targetId: (conn.targetObject as any).data?.uid,
+            sourceId: conn.sourceObject ? (conn.sourceObject as any).data?.uid : undefined,
+            targetId: conn.targetObject ? (conn.targetObject as any).data?.uid : undefined,
             sourcePort: conn.sourcePort,
             targetPort: conn.targetPort,
+            startPoint: conn.startPoint,
+            endPoint: conn.endPoint,
             strokeColor: conn.line.stroke,
             strokeWidth: conn.line.strokeWidth,
             label: conn.label ? (conn.label.getObjects()[1] as IText).text : undefined

@@ -1,10 +1,11 @@
 'use client';
 
 import React, { useEffect, useRef, useState } from 'react';
-import { Canvas, FabricObject, Rect, Circle, Triangle, Line, Path, IText, PencilBrush, ActiveSelection, Polygon, util, Control, Point } from 'fabric';
+import { Canvas, FabricObject, Rect, Circle, Triangle, Line, Path, IText, PencilBrush, ActiveSelection, Polygon, util, Control, Point, Image as FabricImage } from 'fabric';
 import { Connector } from './connector';
 import { StickyNote } from './sticky-note';
 import { EditableShape } from './editable-shape';
+import { ImageObject } from './image-object';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Separator } from '@/components/ui/separator';
@@ -56,10 +57,11 @@ import {
     Settings2,
     Trash,
     Edit2,
+    Image as ImageIcon,
 } from 'lucide-react';
 import { signOut } from 'next-auth/react';
 
-type Tool = 'select' | 'rectangle' | 'circle' | 'triangle' | 'line' | 'text' | 'draw' | 'eraser' | 'connector' | 'diamond' | 'parallelogram' | 'rounded-rect' | 'database' | 'sticky-note';
+type Tool = 'select' | 'rectangle' | 'circle' | 'triangle' | 'line' | 'text' | 'draw' | 'eraser' | 'connector' | 'diamond' | 'parallelogram' | 'rounded-rect' | 'database' | 'sticky-note' | 'image';
 
 const COLORS = [
     '#000000', '#ffffff', '#ef4444', '#f97316', '#f59e0b', '#eab308',
@@ -71,6 +73,7 @@ export default function Whiteboard() {
     const canvasRef = useRef<HTMLCanvasElement>(null);
     const containerRef = useRef<HTMLDivElement>(null);
     const fabricCanvasRef = useRef<Canvas | null>(null);
+    const imageInputRef = useRef<HTMLInputElement>(null);
     const connectorRef = useRef<Connector>(new Connector());
     const [activeTool, setActiveTool] = useState<Tool>('select');
     const [strokeColor, setStrokeColor] = useState('#000000');
@@ -309,12 +312,14 @@ export default function Whiteboard() {
                         const source = objects.find(obj => (obj as any).data?.uid === meta.sourceId);
                         const target = objects.find(obj => (obj as any).data?.uid === meta.targetId);
 
-                        if (source && target) {
+                        if ((source || meta.startPoint) && (target || meta.endPoint)) {
                             const conn = connectorRef.current.createConnector(
-                                source,
-                                target,
-                                meta.sourcePort,
-                                meta.targetPort,
+                                source || null,
+                                target || null,
+                                meta.sourcePort || null,
+                                meta.targetPort || null,
+                                meta.startPoint || null,
+                                meta.endPoint || null,
                                 meta.strokeColor,
                                 meta.strokeWidth
                             );
@@ -540,6 +545,8 @@ export default function Whiteboard() {
                 target,
                 tempSourcePortRef.current,
                 targetPort,
+                null,
+                null,
                 strokeColorRef.current,
                 strokeWidthRef.current
             );
@@ -971,15 +978,17 @@ export default function Whiteboard() {
                     break;
                 case 'connector':
                     const clickedTarget = canvas.findTarget(options.e);
+                    let sourceObj = null;
                     if (clickedTarget && typeof clickedTarget === 'object' && 'target' in clickedTarget && clickedTarget.target) {
                         const clickedObject = clickedTarget.target;
                         if (!connectorRef.current.isConnector(clickedObject)) {
-                            setConnectorSource(clickedObject);
-                            const tempLine = new Line([x, y, x, y], { stroke: strokeColorRef.current, strokeWidth: strokeWidthRef.current, strokeDashArray: [5, 5], selectable: false, evented: false, opacity: 0.5 });
-                            drawingObjectRef.current = tempLine;
-                            canvas.add(tempLine);
+                            sourceObj = clickedObject;
                         }
                     }
+                    setConnectorSource(sourceObj);
+                    const tempLine = new Line([x, y, x, y], { stroke: strokeColorRef.current, strokeWidth: strokeWidthRef.current, strokeDashArray: [5, 5], selectable: false, evented: false, opacity: 0.5 });
+                    drawingObjectRef.current = tempLine;
+                    canvas.add(tempLine);
                     break;
             }
             canvas.renderAll();
@@ -1049,21 +1058,37 @@ export default function Whiteboard() {
             const currentTool = activeToolRef.current;
             const currentConnectorSource = connectorSourceRef.current;
 
-            if (currentTool === 'connector' && currentConnectorSource) {
+            if (currentTool === 'connector' && drawingObjectRef.current) {
                 const pointer = canvas.getScenePoint(options.e);
+                const startLine = drawingObjectRef.current as Line;
+                const startPoint = { x: startLine.x1!, y: startLine.y1! };
 
                 let target = hoverTargetRef.current;
                 let targetPort = { x: -0.5, y: 0 }; // Default
 
+                // Try to find target if not hovering
+                if (!target) {
+                    const objects = canvas.getObjects();
+                    for (let i = objects.length - 1; i >= 0; i--) {
+                        const obj = objects[i];
+                        if (obj === drawingObjectRef.current || connectorRef.current.isConnector(obj)) continue;
+                        if (obj.containsPoint(pointer)) {
+                            target = obj;
+                            break;
+                        }
+                    }
+                }
+
                 if (target) {
+                    const t = target;
                     const ports = [
                         { x: 0, y: -0.5 }, { x: 0.5, y: 0 }, { x: 0, y: 0.5 }, { x: -0.5, y: 0 }
                     ];
                     let minD = Infinity;
-                    const matrix = target.calcTransformMatrix();
+                    const matrix = t.calcTransformMatrix();
                     ports.forEach(p => {
                         const pt = util.transformPoint(
-                            new Point(p.x * target.width, p.y * target.height),
+                            new Point(p.x * (t.width || 0), p.y * (t.height || 0)),
                             matrix
                         );
                         const d = Math.hypot(pt.x - pointer.x, pt.y - pointer.y);
@@ -1072,24 +1097,30 @@ export default function Whiteboard() {
                             targetPort = p;
                         }
                     });
-
-                    if (target !== currentConnectorSource && !connectorRef.current.isConnector(target)) {
-                        const conn = connectorRef.current.createConnector(
-                            currentConnectorSource,
-                            target,
-                            { x: 0.5, y: 0 }, // Default source port for click-move-click
-                            targetPort,
-                            strokeColorRef.current,
-                            strokeWidthRef.current
-                        );
-                        canvas.add(conn.line);
-                        canvas.add(conn.head);
-                        setupObjectControls(conn.line);
-                        setupObjectControls(conn.head);
-                        canvas.sendObjectToBack(conn.line);
-                        canvas.bringObjectToFront(conn.head);
-                    }
                 }
+
+                // Prevent connecting to self if source is object
+                if (target && currentConnectorSource && target === currentConnectorSource) {
+                    target = null;
+                }
+
+                const conn = connectorRef.current.createConnector(
+                    currentConnectorSource || null,
+                    target || null,
+                    currentConnectorSource ? { x: 0.5, y: 0 } : null, // Default source port for click-move-click
+                    target ? targetPort : null,
+                    currentConnectorSource ? null : startPoint,
+                    target ? null : { x: pointer.x, y: pointer.y },
+                    strokeColorRef.current,
+                    strokeWidthRef.current
+                );
+                canvas.add(conn.line);
+                canvas.add(conn.head);
+                setupObjectControls(conn.line);
+                setupObjectControls(conn.head);
+                canvas.sendObjectToBack(conn.line);
+                canvas.bringObjectToFront(conn.head);
+
                 clearHoverState(canvas);
                 if (drawingObjectRef.current) canvas.remove(drawingObjectRef.current);
                 setConnectorSource(null);
@@ -1273,6 +1304,10 @@ export default function Whiteboard() {
     }, [activeTool]);
 
     const handleToolChange = (tool: Tool) => {
+        if (tool === 'image') {
+            imageInputRef.current?.click();
+            return;
+        }
         if (connectorSource) {
             connectorSource.set({ strokeWidth: (connectorSource.strokeWidth || 2) - 2 });
             setConnectorSource(null);
@@ -1313,6 +1348,37 @@ export default function Whiteboard() {
             });
         };
         reader.readAsText(file);
+    };
+
+    const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+        const file = e.target.files?.[0];
+        if (!file || !fabricCanvasRef.current) return;
+
+        const reader = new FileReader();
+        reader.onload = (event) => {
+            const imgObj = new Image();
+            imgObj.src = event.target?.result as string;
+            imgObj.onload = () => {
+                const fabricImg = new FabricImage(imgObj);
+                // Scale down if too big
+                if (fabricImg.width! > 500) {
+                    fabricImg.scaleToWidth(500);
+                }
+                const imageObject = new ImageObject(fabricImg, {
+                    left: 100,
+                    top: 100,
+                });
+                fabricCanvasRef.current?.add(imageObject);
+                fabricCanvasRef.current?.setActiveObject(imageObject);
+                fabricCanvasRef.current?.renderAll();
+
+                // Reset to select tool
+                setActiveTool('select');
+            }
+        };
+        reader.readAsDataURL(file);
+        // Reset input
+        e.target.value = '';
     };
 
     const handleUndo = () => {
@@ -1378,6 +1444,7 @@ export default function Whiteboard() {
         { id: 'text' as Tool, icon: Type, label: 'Text' },
         { id: 'draw' as Tool, icon: Pencil, label: 'Draw' },
         { id: 'connector' as Tool, icon: ArrowRight, label: 'Arrow' },
+        { id: 'image' as Tool, icon: ImageIcon, label: 'Image' },
         { id: 'eraser' as Tool, icon: Eraser, label: 'Eraser' },
     ];
 
@@ -1659,6 +1726,13 @@ export default function Whiteboard() {
 
                     {/* Canvas Area */}
                     <div ref={containerRef} className="flex-1 relative overflow-hidden bg-slate-50 dark:bg-slate-950">
+                        <input
+                            type="file"
+                            ref={imageInputRef}
+                            className="hidden"
+                            accept="image/*"
+                            onChange={handleImageUpload}
+                        />
                         <canvas ref={canvasRef} />
 
                         {/* Connector Popup */}
