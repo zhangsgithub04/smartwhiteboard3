@@ -286,13 +286,14 @@ export default function Whiteboard() {
             }
             const data = await response.json();
 
-            if (data && data.canvasData) {
-                const canvas = fabricCanvasRef.current;
-                connectorRef.current.clear();
 
-                // Clear canvas before loading
-                canvas.clear();
 
+            const canvas = fabricCanvasRef.current;
+            connectorRef.current.clear();
+            canvas.clear();
+            canvas.backgroundColor = '#ffffff';
+
+            if (data && data.canvasData && Object.keys(data.canvasData).length > 0) {
                 // Filter out legacy connectors from canvas data to prevent duplicates
                 if (data.canvasData.objects) {
                     data.canvasData.objects = data.canvasData.objects.filter((obj: any) =>
@@ -302,7 +303,6 @@ export default function Whiteboard() {
 
                 console.log('Loading canvas data...');
                 await canvas.loadFromJSON(data.canvasData);
-                setBoardName(data.name);
                 console.log('Canvas data loaded');
 
                 // Re-establish connectors
@@ -336,8 +336,9 @@ export default function Whiteboard() {
                         }
                     });
                 }
-                canvas.renderAll();
             }
+            setBoardName(data.name);
+            canvas.renderAll();
         } catch (error) {
             console.error('Failed to load whiteboard:', error);
         } finally {

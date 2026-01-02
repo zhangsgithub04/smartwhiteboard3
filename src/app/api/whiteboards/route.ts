@@ -36,7 +36,7 @@ export async function POST(request: Request) {
         const whiteboard = await Whiteboard.create({
             userId,
             name: name || 'Untitled Whiteboard',
-            canvasData: {},
+            canvasData: { objects: [], version: '5.3.0' },
             connectorMetadata: [],
         });
 
