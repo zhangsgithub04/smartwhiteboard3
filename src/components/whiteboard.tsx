@@ -785,6 +785,22 @@ export default function Whiteboard() {
                 if (editableObj && typeof editableObj.enterEditing === 'function') {
                     editableObj.enterEditing();
                 }
+            } else {
+                // Create sticky note on double click in empty space
+                const sticky = new StickyNote('Double click to edit', {
+                    left: pointer.x,
+                    top: pointer.y,
+                    width: 200,
+                    height: 200,
+                    fill: fillColorRef.current || '#fef08a'
+                });
+                canvas.add(sticky);
+                canvas.setActiveObject(sticky);
+                // We need to wait for the object to be fully added/rendered before entering editing
+                // but enterEditing handles its own state.
+                // However, since we just added it, let's make sure it's selected.
+                sticky.enterEditing();
+                canvas.renderAll();
             }
         });
 
