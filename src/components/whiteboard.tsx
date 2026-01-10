@@ -58,10 +58,16 @@ import {
     Trash,
     Edit2,
     Image as ImageIcon,
+    Sparkles,
+    Send,
+    Share2,
+    Lock,
+    Globe,
 } from 'lucide-react';
 import { signOut } from 'next-auth/react';
+import { useRouter } from 'next/navigation';
 
-type Tool = 'select' | 'rectangle' | 'circle' | 'triangle' | 'line' | 'text' | 'draw' | 'eraser' | 'connector' | 'diamond' | 'parallelogram' | 'rounded-rect' | 'database' | 'sticky-note' | 'image';
+type Tool = 'select' | 'rectangle' | 'circle' | 'triangle' | 'line' | 'text' | 'draw' | 'eraser' | 'connector' | 'diamond' | 'parallelogram' | 'rounded-rect' | 'database' | 'sticky-note' | 'image' | 'capsule';
 
 const COLORS = [
     '#000000', '#ffffff', '#ef4444', '#f97316', '#f59e0b', '#eab308',
@@ -69,7 +75,11 @@ const COLORS = [
     '#3b82f6', '#6366f1', '#8b5cf6', '#a855f7', '#d946ef', '#ec4899',
 ];
 
-export default function Whiteboard() {
+interface WhiteboardProps {
+    initialBoardId?: string;
+}
+
+export default function Whiteboard({ initialBoardId }: WhiteboardProps) {
     const canvasRef = useRef<HTMLCanvasElement>(null);
     const containerRef = useRef<HTMLDivElement>(null);
     const fabricCanvasRef = useRef<Canvas | null>(null);
@@ -88,7 +98,8 @@ export default function Whiteboard() {
     const [isSaving, setIsSaving] = useState(false);
     const [isLoading, setIsLoading] = useState(false);
     const [boards, setBoards] = useState<any[]>([]);
-    const [currentBoardId, setCurrentBoardId] = useState<string | null>(null);
+    const [publicBoards, setPublicBoards] = useState<any[]>([]);
+    const [currentBoardId, setCurrentBoardId] = useState<string | null>(initialBoardId || null);
     const [boardName, setBoardName] = useState('Main Whiteboard');
     const [isEditingName, setIsEditingName] = useState(false);
     const [isSidebarOpen, setIsSidebarOpen] = useState(true);
@@ -96,13 +107,51 @@ export default function Whiteboard() {
     const [selectedObject, setSelectedObject] = useState<FabricObject | null>(null);
     const [objectToolbarPosition, setObjectToolbarPosition] = useState({ left: 0, top: 0 });
     const [objectInfo, setObjectInfo] = useState({ width: 0, height: 0, x: 0, y: 0 });
+    const [isAiPanelOpen, setIsAiPanelOpen] = useState(false);
+    const [aiPrompt, setAiPrompt] = useState('');
+    const [isGeneratingAi, setIsGeneratingAi] = useState(false);
+    const [isPublic, setIsPublic] = useState(false);
+    const [isReadOnly, setIsReadOnly] = useState(false);
+    const [isShareOpen, setIsShareOpen] = useState(false);
+    const [activeTab, setActiveTab] = useState<'my-boards' | 'public-boards'>('my-boards');
+
+    const router = useRouter();
+
+    // Sync URL with current board
+    useEffect(() => {
+        if (currentBoardId) {
+            const newUrl = `/board/${currentBoardId}`;
+            if (window.location.pathname !== newUrl) {
+                window.history.pushState(null, '', newUrl);
+            }
+        }
+    }, [currentBoardId]);
+
+    // Handle browser back/forward buttons
+    useEffect(() => {
+        const handlePopState = () => {
+            const path = window.location.pathname;
+            const match = path.match(/\/board\/([^\/]+)/);
+            if (match && match[1]) {
+                setCurrentBoardId(match[1]);
+            } else if (path === '/') {
+                // Handle going back to root (maybe clear board or load default)
+                // For now, let's just let it be, or we could reload the page
+            }
+        };
+
+        window.addEventListener('popstate', handlePopState);
+        return () => window.removeEventListener('popstate', handlePopState);
+    }, []);
 
     const activeToolRef = useRef<Tool>(activeTool);
     const strokeColorRef = useRef(strokeColor);
     const fillColorRef = useRef(fillColor);
     const strokeWidthRef = useRef(strokeWidth);
     const isDrawingRef = useRef(isDrawing);
+    const [connectorType, setConnectorType] = useState<'curve' | 'u-shape'>('curve');
     const connectorSourceRef = useRef(connectorSource);
+    const connectorTypeRef = useRef(connectorType);
 
     // Refs for advanced connector logic
     const tempLineRef = useRef<Path | null>(null);
@@ -118,6 +167,7 @@ export default function Whiteboard() {
     useEffect(() => { strokeWidthRef.current = strokeWidth; }, [strokeWidth]);
     useEffect(() => { isDrawingRef.current = isDrawing; }, [isDrawing]);
     useEffect(() => { connectorSourceRef.current = connectorSource; }, [connectorSource]);
+    useEffect(() => { connectorTypeRef.current = connectorType; }, [connectorType]);
 
     // Update connector selectability when tool changes
     useEffect(() => {
@@ -160,25 +210,23 @@ export default function Whiteboard() {
     const fetchBoards = async () => {
         try {
             const response = await fetch('/api/whiteboards');
-            const data = await response.json();
-            if (Array.isArray(data) && data.length > 0) {
-                setBoards(data);
-                if (!currentBoardId) {
+            if (response.ok) {
+                const data = await response.json();
+                // Handle both old format (array) and new format (object)
+                if (Array.isArray(data)) {
+                    setBoards(data);
+                    setPublicBoards([]);
+                } else {
+                    setBoards(data.myWhiteboards || []);
+                    setPublicBoards(data.publicWhiteboards || []);
+                }
+
+                if (!currentBoardId && data.myWhiteboards && data.myWhiteboards.length > 0) {
+                    setCurrentBoardId(data.myWhiteboards[0]._id);
+                    setBoardName(data.myWhiteboards[0].name);
+                } else if (!currentBoardId && Array.isArray(data) && data.length > 0) {
                     setCurrentBoardId(data[0]._id);
                     setBoardName(data[0].name);
-                }
-            } else if (Array.isArray(data) && data.length === 0) {
-                // Create a default board if none exist
-                const response = await fetch('/api/whiteboards', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ name: 'My First Whiteboard' }),
-                });
-                const newBoard = await response.json();
-                if (newBoard._id) {
-                    setBoards([newBoard]);
-                    setCurrentBoardId(newBoard._id);
-                    setBoardName(newBoard.name);
                 }
             }
         } catch (error) {
@@ -257,7 +305,7 @@ export default function Whiteboard() {
             const response = await fetch(`/api/whiteboards/${currentBoardId}`, {
                 method: 'PUT',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ name: boardName, canvasData, connectorMetadata }),
+                body: JSON.stringify({ name: boardName, canvasData, connectorMetadata, isPublic, isReadOnly }),
             });
 
             if (!response.ok) {
@@ -281,6 +329,14 @@ export default function Whiteboard() {
         console.log('Loading whiteboard...', boardId);
         try {
             const response = await fetch(`/api/whiteboards/${boardId}`);
+            if (response.status === 401 || response.status === 403) {
+                if (initialBoardId) {
+                    // If we are on a specific board page and unauthorized, it means it's private
+                    alert("You do not have access to this private board.");
+                    window.location.href = '/'; // Redirect to home
+                    return;
+                }
+            }
             if (!response.ok) {
                 throw new Error(`Failed to load: ${response.statusText}`);
             }
@@ -321,7 +377,8 @@ export default function Whiteboard() {
                                 meta.startPoint || null,
                                 meta.endPoint || null,
                                 meta.strokeColor,
-                                meta.strokeWidth
+                                meta.strokeWidth,
+                                meta.type || 'curve'
                             );
                             canvas.add(conn.line);
                             canvas.add(conn.head);
@@ -338,6 +395,8 @@ export default function Whiteboard() {
                 }
             }
             setBoardName(data.name);
+            setIsPublic(data.isPublic || false);
+            setIsReadOnly(data.isReadOnly || false);
             canvas.renderAll();
         } catch (error) {
             console.error('Failed to load whiteboard:', error);
@@ -450,7 +509,9 @@ export default function Whiteboard() {
         const n1 = connectorRef.current.getPortNormal(portX, portY);
         const n2 = { x: -n1.x, y: -n1.y };
 
-        const curve = connectorRef.current.getCurveData(pStart, { x, y }, n1, n2);
+        const curve = connectorTypeRef.current === 'u-shape'
+            ? connectorRef.current.getOrthogonalData(pStart, { x, y }, n1, n2)
+            : connectorRef.current.getCurveData(pStart, { x, y }, n1, n2);
 
         if (tempLineRef.current) {
             canvas.remove(tempLineRef.current);
@@ -549,7 +610,8 @@ export default function Whiteboard() {
                 null,
                 null,
                 strokeColorRef.current,
-                strokeWidthRef.current
+                strokeWidthRef.current,
+                connectorTypeRef.current
             );
             canvas.add(conn.line);
             canvas.add(conn.head);
@@ -967,6 +1029,12 @@ export default function Whiteboard() {
                     drawingObjectRef.current = editableDb;
                     canvas.add(editableDb);
                     break;
+                case 'capsule':
+                    const capsule = new Rect({ width: 120, height: 60, rx: 30, ry: 30, fill: fillColorRef.current, stroke: strokeColorRef.current, strokeWidth: strokeWidthRef.current });
+                    const editableCapsule = new EditableShape(capsule, '', { left: x, top: y, selectable: false, evented: false });
+                    drawingObjectRef.current = editableCapsule;
+                    canvas.add(editableCapsule);
+                    break;
                 case 'sticky-note':
                     const sticky = new StickyNote('Double click to edit', { left: x, top: y, width: 0, height: 0, fill: fillColorRef.current || '#fef08a', selectable: false, evented: false, data: { startX: x, startY: y } } as any);
                     drawingObjectRef.current = sticky;
@@ -1320,7 +1388,11 @@ export default function Whiteboard() {
         return () => window.removeEventListener('keydown', handleKeyDown);
     }, [activeTool]);
 
-    const handleToolChange = (tool: Tool) => {
+    const handleToolChange = (tool: Tool | 'ai') => {
+        if (tool === 'ai') {
+            setIsAiPanelOpen(true);
+            return;
+        }
         if (tool === 'image') {
             imageInputRef.current?.click();
             return;
@@ -1329,7 +1401,7 @@ export default function Whiteboard() {
             connectorSource.set({ strokeWidth: (connectorSource.strokeWidth || 2) - 2 });
             setConnectorSource(null);
         }
-        setActiveTool(tool);
+        setActiveTool(tool as Tool);
     };
 
     const handleClear = () => {
@@ -1398,6 +1470,113 @@ export default function Whiteboard() {
         e.target.value = '';
     };
 
+    const handleAiGenerate = async () => {
+        if (!aiPrompt.trim() || !fabricCanvasRef.current) return;
+        setIsGeneratingAi(true);
+        try {
+            const response = await fetch('/api/ai/generate-diagram', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ prompt: aiPrompt }),
+            });
+            const data = await response.json();
+            if (!response.ok) throw new Error(data.message || data.error || 'Failed to generate diagram');
+
+            const canvas = fabricCanvasRef.current;
+            const idMap = new Map<string, FabricObject>();
+
+            // Add shapes
+            for (const shapeData of data.shapes) {
+                let shape: FabricObject;
+                const commonProps = {
+                    fill: shapeData.fill || fillColorRef.current,
+                    stroke: shapeData.stroke || strokeColorRef.current,
+                    strokeWidth: shapeData.strokeWidth || strokeWidthRef.current,
+                    width: shapeData.width || 120,
+                    height: shapeData.height || 80,
+                };
+
+                switch (shapeData.type) {
+                    case 'rectangle':
+                        shape = new Rect(commonProps);
+                        break;
+                    case 'rounded-rect':
+                        shape = new Rect({ ...commonProps, rx: 20, ry: 20 });
+                        break;
+                    case 'circle':
+                        shape = new Circle({ ...commonProps, radius: (commonProps.width || 100) / 2 });
+                        break;
+                    case 'triangle':
+                        shape = new Triangle(commonProps);
+                        break;
+                    case 'diamond':
+                        shape = new Path('M 50 0 L 100 50 L 50 100 L 0 50 Z', commonProps);
+                        break;
+                    case 'parallelogram':
+                        shape = new Path('M 20 0 L 100 0 L 80 100 L 0 100 Z', commonProps);
+                        break;
+                    case 'database':
+                        shape = new Path('M 0 15 A 50 15 0 1 1 100 15 V 85 A 50 15 0 1 1 0 85 Z M 0 15 A 50 15 0 1 0 100 15', commonProps);
+                        break;
+                    case 'capsule':
+                        shape = new Rect({ ...commonProps, rx: (commonProps.height || 60) / 2, ry: (commonProps.height || 60) / 2 });
+                        break;
+                    default:
+                        shape = new Rect(commonProps);
+                }
+
+                const editable = new EditableShape(shape, shapeData.text || '', {
+                    left: shapeData.x || 100,
+                    top: shapeData.y || 100,
+                });
+
+                if (!(editable as any).data) (editable as any).data = {};
+                (editable as any).data.uid = generateId();
+
+                canvas.add(editable);
+                setupObjectControls(editable);
+                idMap.set(shapeData.id, editable);
+            }
+
+            // Add connectors
+            for (const connData of data.connectors) {
+                const source = idMap.get(connData.sourceId);
+                const target = idMap.get(connData.targetId);
+                if (source && target) {
+                    const conn = connectorRef.current.createConnector(
+                        source,
+                        target,
+                        connData.sourcePort || { x: 0, y: 0.5 },
+                        connData.targetPort || { x: 0, y: -0.5 },
+                        null,
+                        null,
+                        connData.strokeColor || strokeColorRef.current,
+                        connData.strokeWidth || strokeWidthRef.current,
+                        connData.type || 'curve'
+                    );
+                    canvas.add(conn.line);
+                    canvas.add(conn.head);
+                    setupObjectControls(conn.line);
+                    setupObjectControls(conn.head);
+                    canvas.sendObjectToBack(conn.line);
+                    canvas.bringObjectToFront(conn.head);
+                    if (connData.label) {
+                        connectorRef.current.setLabel(conn.line, connData.label);
+                    }
+                }
+            }
+
+            canvas.renderAll();
+            setIsAiPanelOpen(false);
+            setAiPrompt('');
+        } catch (error: any) {
+            console.error('Failed to generate diagram:', error);
+            alert(`Failed to generate diagram: ${error.message || 'Please try again.'}`);
+        } finally {
+            setIsGeneratingAi(false);
+        }
+    };
+
     const handleUndo = () => {
         // Implement undo functionality
         if (!fabricCanvasRef.current) return;
@@ -1450,7 +1629,8 @@ export default function Whiteboard() {
     const tools = [
         { id: 'select' as Tool, icon: MousePointer2, label: 'Select' },
         { id: 'rectangle' as Tool, icon: Square, label: 'Process (Rect)' },
-        { id: 'rounded-rect' as Tool, icon: RectangleHorizontal, label: 'Start/End (Rounded)' },
+        { id: 'rounded-rect' as Tool, icon: RectangleHorizontal, label: 'Process (Rounded)' },
+        { id: 'capsule' as Tool, icon: CircleIcon, label: 'Start/End (Capsule)' },
         { id: 'diamond' as Tool, icon: Diamond, label: 'Decision (Diamond)' },
         { id: 'parallelogram' as Tool, icon: IterationCcw, label: 'Input/Output' },
         { id: 'database' as Tool, icon: Database, label: 'Database' },
@@ -1460,9 +1640,9 @@ export default function Whiteboard() {
         { id: 'line' as Tool, icon: Minus, label: 'Line' },
         { id: 'text' as Tool, icon: Type, label: 'Text' },
         { id: 'draw' as Tool, icon: Pencil, label: 'Draw' },
-        { id: 'connector' as Tool, icon: ArrowRight, label: 'Arrow' },
         { id: 'image' as Tool, icon: ImageIcon, label: 'Image' },
         { id: 'eraser' as Tool, icon: Eraser, label: 'Eraser' },
+        { id: 'ai' as any, icon: Sparkles, label: 'AI Diagram' },
     ];
 
     return (
@@ -1477,41 +1657,93 @@ export default function Whiteboard() {
 
             {/* Board Sidebar */}
             <div className={`fixed inset-y-0 left-0 z-50 md:relative transition-all duration-300 ease-in-out border-r border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex flex-col overflow-hidden ${isSidebarOpen ? 'w-64 translate-x-0' : 'w-0 -translate-x-full md:translate-x-0'}`}>
-                <div className="p-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between min-w-[256px]">
-                    <h2 className="font-bold text-slate-800 dark:text-slate-100 flex items-center gap-2">
-                        <Layout className="h-5 w-5 text-blue-500" />
-                        My Boards
-                    </h2>
-                    <div className="flex items-center gap-1">
-                        <Button variant="ghost" size="icon" onClick={createNewBoard} className="h-8 w-8">
-                            <Plus className="h-4 w-4" />
-                        </Button>
-                        <Button variant="ghost" size="icon" onClick={() => setIsSidebarOpen(false)} className="h-8 w-8 md:hidden">
-                            <ChevronRight className="h-4 w-4 rotate-180" />
-                        </Button>
-                    </div>
-                </div>
-                <div className="flex-1 overflow-y-auto p-2 space-y-1">
-                    {boards.map((board) => (
-                        <div
-                            key={board._id}
-                            onClick={() => switchBoard(board._id)}
-                            className={`group flex items-center justify-between p-2 rounded-lg cursor-pointer transition-colors ${currentBoardId === board._id
-                                ? 'bg-blue-50 dark:bg-blue-900/20 text-blue-600 dark:text-blue-400'
-                                : 'hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-400'
-                                }`}
-                        >
-                            <span className="text-sm font-medium truncate flex-1">{board.name}</span>
-                            <Button
-                                variant="ghost"
-                                size="icon"
-                                onClick={(e) => deleteBoard(board._id, e)}
-                                className="h-6 w-6 opacity-0 group-hover:opacity-100 hover:text-red-500 transition-opacity"
-                            >
-                                <Trash className="h-3 w-3" />
+                <div className="p-4 border-b border-slate-200 dark:border-slate-800 min-w-[256px]">
+                    <div className="flex items-center justify-between mb-4">
+                        <h2 className="font-bold text-slate-800 dark:text-slate-100 flex items-center gap-2">
+                            <Layout className="h-5 w-5 text-blue-500" />
+                            Whiteboards
+                        </h2>
+                        <div className="flex items-center gap-1">
+                            <Button variant="ghost" size="icon" onClick={createNewBoard} className="h-8 w-8 text-slate-500 hover:text-blue-600">
+                                <Plus className="h-4 w-4" />
+                            </Button>
+                            <Button variant="ghost" size="icon" onClick={() => setIsSidebarOpen(false)} className="h-8 w-8 md:hidden">
+                                <ChevronRight className="h-4 w-4 rotate-180" />
                             </Button>
                         </div>
-                    ))}
+                    </div>
+
+                    <div className="flex p-1 bg-slate-100 dark:bg-slate-800 rounded-lg">
+                        <button
+                            onClick={() => setActiveTab('my-boards')}
+                            className={`flex-1 text-xs font-medium py-1.5 rounded-md transition-all ${activeTab === 'my-boards'
+                                    ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-slate-100 shadow-sm'
+                                    : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-300'
+                                }`}
+                        >
+                            My Boards
+                        </button>
+                        <button
+                            onClick={() => setActiveTab('public-boards')}
+                            className={`flex-1 text-xs font-medium py-1.5 rounded-md transition-all ${activeTab === 'public-boards'
+                                    ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-slate-100 shadow-sm'
+                                    : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-300'
+                                }`}
+                        >
+                            Community
+                        </button>
+                    </div>
+                </div>
+
+                <div className="flex-1 overflow-y-auto p-2 space-y-1">
+                    {activeTab === 'my-boards' ? (
+                        <>
+                            {boards.map((board) => (
+                                <div
+                                    key={board._id}
+                                    onClick={() => switchBoard(board._id)}
+                                    className={`group flex items-center justify-between p-2 rounded-lg cursor-pointer transition-colors ${currentBoardId === board._id
+                                        ? 'bg-blue-50 dark:bg-blue-900/20 text-blue-600 dark:text-blue-400'
+                                        : 'hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-400'
+                                        }`}
+                                >
+                                    <span className="text-sm font-medium truncate flex-1">{board.name}</span>
+                                    <Button
+                                        variant="ghost"
+                                        size="icon"
+                                        onClick={(e) => deleteBoard(board._id, e)}
+                                        className="h-6 w-6 opacity-0 group-hover:opacity-100 hover:text-red-500 transition-opacity"
+                                    >
+                                        <Trash className="h-3 w-3" />
+                                    </Button>
+                                </div>
+                            ))}
+                        </>
+                    ) : (
+                        <>
+                            {publicBoards.length === 0 ? (
+                                <div className="p-4 text-center text-sm text-slate-500">
+                                    No public boards found.
+                                </div>
+                            ) : (
+                                publicBoards.map((board) => (
+                                    <div
+                                        key={board._id}
+                                        onClick={() => switchBoard(board._id)}
+                                        className={`group flex items-center justify-between p-2 rounded-lg cursor-pointer transition-colors ${currentBoardId === board._id
+                                            ? 'bg-purple-50 dark:bg-purple-900/20 text-purple-600 dark:text-purple-400'
+                                            : 'hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-400'
+                                            }`}
+                                    >
+                                        <div className="flex items-center gap-2 overflow-hidden">
+                                            <Globe className="h-3 w-3 text-slate-400 flex-shrink-0" />
+                                            <span className="text-sm font-medium truncate flex-1">{board.name}</span>
+                                        </div>
+                                    </div>
+                                ))
+                            )}
+                        </>
+                    )}
                 </div>
                 <div className="p-4 border-t border-slate-200 dark:border-slate-800">
                     <Button
@@ -1608,6 +1840,83 @@ export default function Whiteboard() {
                                 <ZoomIn className="h-4 w-4" />
                             </Button>
                         </div>
+                        <Popover open={isShareOpen} onOpenChange={setIsShareOpen}>
+                            <PopoverTrigger asChild>
+                                <Button
+                                    variant="outline"
+                                    size="sm"
+                                    className="gap-2 h-8 sm:h-9 px-2 sm:px-4"
+                                >
+                                    <Share2 className="h-4 w-4" />
+                                    <span className="hidden sm:inline">Share</span>
+                                </Button>
+                            </PopoverTrigger>
+                            <PopoverContent className="w-80 p-4" align="end">
+                                <div className="space-y-4">
+                                    <h4 className="font-medium leading-none">Share Settings</h4>
+                                    <p className="text-sm text-slate-500">
+                                        Manage access to this whiteboard.
+                                    </p>
+                                    <div className="space-y-4">
+                                        <div className="flex items-center justify-between">
+                                            <div className="flex items-center gap-2">
+                                                <Globe className="h-4 w-4 text-slate-500" />
+                                                <div className="flex flex-col">
+                                                    <span className="text-sm font-medium">Public Access</span>
+                                                    <span className="text-xs text-slate-500">Anyone with the link can view</span>
+                                                </div>
+                                            </div>
+                                            <input
+                                                type="checkbox"
+                                                checked={isPublic}
+                                                onChange={(e) => {
+                                                    setIsPublic(e.target.checked);
+                                                    // Auto-save when settings change
+                                                    setTimeout(saveWhiteboard, 100);
+                                                }}
+                                                className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                                            />
+                                        </div>
+                                        <div className="flex items-center justify-between">
+                                            <div className="flex items-center gap-2">
+                                                <Lock className="h-4 w-4 text-slate-500" />
+                                                <div className="flex flex-col">
+                                                    <span className="text-sm font-medium">Read Only</span>
+                                                    <span className="text-xs text-slate-500">Prevent others from editing</span>
+                                                </div>
+                                            </div>
+                                            <input
+                                                type="checkbox"
+                                                checked={isReadOnly}
+                                                onChange={(e) => {
+                                                    setIsReadOnly(e.target.checked);
+                                                    // Auto-save when settings change
+                                                    setTimeout(saveWhiteboard, 100);
+                                                }}
+                                                className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                                            />
+                                        </div>
+                                    </div>
+                                    {isPublic && (
+                                        <div className="pt-2">
+                                            <div className="flex items-center gap-2 p-2 bg-slate-100 dark:bg-slate-800 rounded text-xs text-slate-600 dark:text-slate-400 break-all">
+                                                {typeof window !== 'undefined' ? window.location.href : ''}
+                                            </div>
+                                            <Button
+                                                variant="ghost"
+                                                size="sm"
+                                                className="w-full mt-2 h-7 text-xs"
+                                                onClick={() => {
+                                                    navigator.clipboard.writeText(window.location.href);
+                                                }}
+                                            >
+                                                Copy Link
+                                            </Button>
+                                        </div>
+                                    )}
+                                </div>
+                            </PopoverContent>
+                        </Popover>
                         <Button
                             variant="default"
                             size="sm"
@@ -1646,6 +1955,53 @@ export default function Whiteboard() {
                                         </TooltipContent>
                                     </Tooltip>
                                 ))}
+                            </div>
+
+                            <Separator />
+
+                            <div className="flex flex-col gap-1">
+                                <Tooltip>
+                                    <TooltipTrigger asChild>
+                                        <Button
+                                            variant={activeTool === 'connector' && connectorType === 'curve' ? 'default' : 'ghost'}
+                                            size="icon"
+                                            onClick={() => {
+                                                setConnectorType('curve');
+                                                handleToolChange('connector');
+                                            }}
+                                            className={`h-10 w-10 transition-all ${activeTool === 'connector' && connectorType === 'curve'
+                                                ? 'bg-blue-600 text-white shadow-lg'
+                                                : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
+                                                }`}
+                                        >
+                                            <ArrowRight className="h-5 w-5" />
+                                        </Button>
+                                    </TooltipTrigger>
+                                    <TooltipContent side="right">
+                                        <p>Curved Connector</p>
+                                    </TooltipContent>
+                                </Tooltip>
+                                <Tooltip>
+                                    <TooltipTrigger asChild>
+                                        <Button
+                                            variant={activeTool === 'connector' && connectorType === 'u-shape' ? 'default' : 'ghost'}
+                                            size="icon"
+                                            onClick={() => {
+                                                setConnectorType('u-shape');
+                                                handleToolChange('connector');
+                                            }}
+                                            className={`h-10 w-10 transition-all ${activeTool === 'connector' && connectorType === 'u-shape'
+                                                ? 'bg-blue-600 text-white shadow-lg'
+                                                : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
+                                                }`}
+                                        >
+                                            <IterationCcw className="h-5 w-5 rotate-90" />
+                                        </Button>
+                                    </TooltipTrigger>
+                                    <TooltipContent side="right">
+                                        <p>U-Shape Connector</p>
+                                    </TooltipContent>
+                                </Tooltip>
                             </div>
 
                             <Separator />
@@ -1740,6 +2096,47 @@ export default function Whiteboard() {
                             </div>
                         </TooltipProvider>
                     </Card>
+
+                    {/* AI Panel */}
+                    {isAiPanelOpen && (
+                        <Card className="absolute right-4 top-20 w-80 p-4 shadow-2xl border-slate-200 dark:border-slate-700 bg-white/95 dark:bg-slate-900/95 backdrop-blur-lg z-40 flex flex-col gap-4 animate-in slide-in-from-right-4 duration-300">
+                            <div className="flex items-center justify-between">
+                                <div className="flex items-center gap-2">
+                                    <Sparkles className="h-5 w-5 text-purple-500" />
+                                    <h3 className="font-bold text-slate-800 dark:text-slate-100">AI Diagram Generator</h3>
+                                </div>
+                                <Button variant="ghost" size="icon" onClick={() => setIsAiPanelOpen(false)} className="h-8 w-8">
+                                    <X className="h-4 w-4" />
+                                </Button>
+                            </div>
+                            <p className="text-xs text-slate-500 dark:text-slate-400">
+                                Describe the diagram you want to create (e.g., "A login flow with error handling" or "A database schema for a blog").
+                            </p>
+                            <textarea
+                                value={aiPrompt}
+                                onChange={(e) => setAiPrompt(e.target.value)}
+                                placeholder="Describe your diagram..."
+                                className="w-full h-32 p-3 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 outline-none focus:ring-2 focus:ring-purple-500 resize-none"
+                            />
+                            <Button
+                                onClick={handleAiGenerate}
+                                disabled={isGeneratingAi || !aiPrompt.trim()}
+                                className="bg-purple-600 hover:bg-purple-700 text-white gap-2"
+                            >
+                                {isGeneratingAi ? (
+                                    <>
+                                        <Loader2 className="h-4 w-4 animate-spin" />
+                                        Generating...
+                                    </>
+                                ) : (
+                                    <>
+                                        <Send className="h-4 w-4" />
+                                        Generate Diagram
+                                    </>
+                                )}
+                            </Button>
+                        </Card>
+                    )}
 
                     {/* Canvas Area */}
                     <div ref={containerRef} className="flex-1 relative overflow-hidden bg-slate-50 dark:bg-slate-950">

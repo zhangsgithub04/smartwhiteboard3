@@ -13,17 +13,22 @@ export async function GET(
 ) {
     try {
         const session = await getServerSession(authOptions);
-        if (!session || !session.user) {
-            return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-        }
-
         const { id } = await context.params;
         await dbConnect();
-        const userId = (session.user as any).id;
-        const whiteboard = await Whiteboard.findOne({ _id: id, userId });
+
+        // Try to find the whiteboard
+        const whiteboard = await Whiteboard.findById(id);
 
         if (!whiteboard) {
             return NextResponse.json({ error: 'Whiteboard not found' }, { status: 404 });
+        }
+
+        // Check access
+        const isOwner = session?.user && (session.user as any).id === whiteboard.userId;
+        const isPublic = whiteboard.isPublic;
+
+        if (!isOwner && !isPublic) {
+            return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
         }
 
         return NextResponse.json(whiteboard);
@@ -43,19 +48,36 @@ export async function PUT(
             return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
         }
 
-        const { name, canvasData, connectorMetadata } = await request.json();
+        const { name, canvasData, connectorMetadata, isPublic, isReadOnly } = await request.json();
         const { id } = await context.params;
         await dbConnect();
         const userId = (session.user as any).id;
 
-        const whiteboard = await Whiteboard.findOneAndUpdate(
-            { _id: id, userId },
-            {
-                name,
-                canvasData,
-                connectorMetadata,
-                updatedAt: new Date()
-            },
+        // First check if the whiteboard exists and if the user is the owner
+        const existingWhiteboard = await Whiteboard.findById(id);
+
+        if (!existingWhiteboard) {
+            return NextResponse.json({ error: 'Whiteboard not found' }, { status: 404 });
+        }
+
+        // Only owner can update
+        if (existingWhiteboard.userId !== userId) {
+            return NextResponse.json({ error: 'Unauthorized' }, { status: 403 });
+        }
+
+        const updateData: any = {
+            updatedAt: new Date()
+        };
+
+        if (name !== undefined) updateData.name = name;
+        if (canvasData !== undefined) updateData.canvasData = canvasData;
+        if (connectorMetadata !== undefined) updateData.connectorMetadata = connectorMetadata;
+        if (isPublic !== undefined) updateData.isPublic = isPublic;
+        if (isReadOnly !== undefined) updateData.isReadOnly = isReadOnly;
+
+        const whiteboard = await Whiteboard.findByIdAndUpdate(
+            id,
+            updateData,
             { new: true }
         );
 

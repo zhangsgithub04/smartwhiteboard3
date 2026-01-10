@@ -1,5 +1,7 @@
 import { FabricObject, Path, Point, util, Triangle, Group, IText, Rect, ActiveSelection } from 'fabric';
 
+export type ConnectorType = 'curve' | 'u-shape';
+
 export interface ConnectorData {
     sourceObject?: FabricObject;
     targetObject?: FabricObject;
@@ -10,6 +12,7 @@ export interface ConnectorData {
     line: Path;
     head: Triangle;
     label?: Group;
+    type: ConnectorType;
 }
 
 export class Connector {
@@ -51,6 +54,57 @@ export class Connector {
     }
 
     /**
+     * Calculate orthogonal (U-shape) path data between two points with normals
+     */
+    getOrthogonalData(p1: { x: number; y: number }, p2: { x: number; y: number }, n1: { x: number; y: number }, n2: { x: number; y: number }) {
+        const offset = 30;
+        const m1 = { x: p1.x + n1.x * offset, y: p1.y + n1.y * offset };
+        const m2 = { x: p2.x + n2.x * offset, y: p2.y + n2.y * offset };
+
+        let path = `M ${p1.x} ${p1.y} L ${m1.x} ${m1.y}`;
+
+        if (n1.x !== 0) { // Horizontal start (Left/Right)
+            if (n2.x !== 0) { // Horizontal end (Left/Right)
+                if (n1.x === n2.x) {
+                    // U-shape: same side
+                    const targetX = n1.x > 0 ? Math.max(m1.x, m2.x) + offset : Math.min(m1.x, m2.x) - offset;
+                    path += ` L ${targetX} ${m1.y} L ${targetX} ${m2.y} L ${m2.x} ${m2.y}`;
+                } else {
+                    // S-shape: opposite sides
+                    const midX = (m1.x + m2.x) / 2;
+                    path += ` L ${midX} ${m1.y} L ${midX} ${m2.y} L ${m2.x} ${m2.y}`;
+                }
+            } else { // Vertical end (Top/Bottom)
+                // Staircase: Horizontal -> Vertical
+                path += ` L ${m2.x} ${m1.y} L ${m2.x} ${m2.y}`;
+            }
+        } else { // Vertical start (Top/Bottom)
+            if (n2.y !== 0) { // Vertical end (Top/Bottom)
+                if (n1.y === n2.y) {
+                    // U-shape: same side
+                    const targetY = n1.y > 0 ? Math.max(m1.y, m2.y) + offset : Math.min(m1.y, m2.y) - offset;
+                    path += ` L ${m1.x} ${targetY} L ${m2.x} ${targetY} L ${m2.x} ${m2.y}`;
+                } else {
+                    // S-shape: opposite sides
+                    const midY = (m1.y + m2.y) / 2;
+                    path += ` L ${m1.x} ${midY} L ${m2.x} ${midY} L ${m2.x} ${m2.y}`;
+                }
+            } else { // Horizontal end (Left/Right)
+                // Staircase: Vertical -> Horizontal
+                path += ` L ${m1.x} ${m2.y} L ${m2.x} ${m2.y}`;
+            }
+        }
+
+        path += ` L ${p2.x} ${p2.y}`;
+
+        return {
+            path,
+            cp1: m1,
+            cp2: m2
+        };
+    }
+
+    /**
      * Get a point on a cubic Bezier curve at time t (0 to 1)
      */
     getBezierPoint(t: number, p0: { x: number; y: number }, p1: { x: number; y: number }, p2: { x: number; y: number }, p3: { x: number; y: number }) {
@@ -67,9 +121,6 @@ export class Connector {
     }
 
     /**
-     * Create a connector between two objects at specific ports
-     */
-    /**
      * Create a connector between two objects/points
      */
     createConnector(
@@ -80,7 +131,8 @@ export class Connector {
         startPoint: { x: number; y: number } | null,
         endPoint: { x: number; y: number } | null,
         strokeColor: string = '#000000',
-        strokeWidth: number = 2
+        strokeWidth: number = 2,
+        type: ConnectorType = 'curve'
     ): ConnectorData {
         let pStart: Point;
         let pEnd: Point;
@@ -113,7 +165,9 @@ export class Connector {
             throw new Error("Invalid target for connector");
         }
 
-        const curve = this.getCurveData(pStart, pEnd, n1, n2);
+        const curve = type === 'u-shape'
+            ? this.getOrthogonalData(pStart, pEnd, n1, n2)
+            : this.getCurveData(pStart, pEnd, n1, n2);
 
         const line = new Path(curve.path, {
             stroke: strokeColor,
@@ -162,7 +216,8 @@ export class Connector {
             startPoint: startPoint || undefined,
             endPoint: endPoint || undefined,
             line,
-            head
+            head,
+            type
         };
 
         this.connections.push(connection);
@@ -179,10 +234,23 @@ export class Connector {
     }
 
     /**
+     * Get absolute matrix for an object, accounting for groups
+     */
+    private getAbsoluteMatrix(obj: FabricObject): number[] {
+        let matrix = obj.calcTransformMatrix();
+        // If object is in a group (including ActiveSelection), we need to multiply by group's matrix
+        if (obj.group) {
+            const groupMatrix = obj.group.calcTransformMatrix();
+            matrix = util.multiplyTransformMatrices(groupMatrix, matrix);
+        }
+        return matrix;
+    }
+
+    /**
      * Update a specific connection
      */
     private updateConnection(conn: ConnectorData) {
-        const { sourceObject, targetObject, sourcePort, targetPort, startPoint, endPoint, line, head, label } = conn;
+        const { sourceObject, targetObject, sourcePort, targetPort, startPoint, endPoint, line, head, label, type } = conn;
 
         let pStart: Point;
         let pEnd: Point;
@@ -190,10 +258,10 @@ export class Connector {
         let n2 = { x: 0, y: 0 };
 
         if (sourceObject && sourcePort) {
-            const sMatrix = sourceObject.calcTransformMatrix();
+            const sMatrix = this.getAbsoluteMatrix(sourceObject);
             pStart = util.transformPoint(
                 new Point(sourcePort.x * sourceObject.width!, sourcePort.y * sourceObject.height!),
-                sMatrix
+                sMatrix as any
             );
             n1 = this.getPortNormal(sourcePort.x, sourcePort.y);
         } else if (startPoint) {
@@ -203,10 +271,10 @@ export class Connector {
         }
 
         if (targetObject && targetPort) {
-            const tMatrix = targetObject.calcTransformMatrix();
+            const tMatrix = this.getAbsoluteMatrix(targetObject);
             pEnd = util.transformPoint(
                 new Point(targetPort.x * targetObject.width!, targetPort.y * targetObject.height!),
-                tMatrix
+                tMatrix as any
             );
             n2 = this.getPortNormal(targetPort.x, targetPort.y);
         } else if (endPoint) {
@@ -215,7 +283,9 @@ export class Connector {
             return; // Invalid state
         }
 
-        const curve = this.getCurveData(pStart, pEnd, n1, n2);
+        const curve = type === 'u-shape'
+            ? this.getOrthogonalData(pStart, pEnd, n1, n2)
+            : this.getCurveData(pStart, pEnd, n1, n2);
 
         const tempPath = new Path(curve.path);
         line.set({
@@ -247,7 +317,12 @@ export class Connector {
         head.setCoords();
 
         if (label) {
-            const midPoint = this.getBezierPoint(0.5, pStart, curve.cp1, curve.cp2, pEnd);
+            let midPoint;
+            if (type === 'u-shape') {
+                midPoint = { x: (pStart.x + pEnd.x) / 2, y: (pStart.y + pEnd.y) / 2 };
+            } else {
+                midPoint = this.getBezierPoint(0.5, pStart, (curve as any).cp1, (curve as any).cp2, pEnd);
+            }
             label.set({
                 left: midPoint.x,
                 top: midPoint.y
@@ -395,7 +470,8 @@ export class Connector {
             endPoint: conn.endPoint,
             strokeColor: conn.line.stroke,
             strokeWidth: conn.line.strokeWidth,
-            label: conn.label ? (conn.label.getObjects()[1] as IText).text : undefined
+            label: conn.label ? (conn.label.getObjects()[1] as IText).text : undefined,
+            type: conn.type
         }));
     }
 

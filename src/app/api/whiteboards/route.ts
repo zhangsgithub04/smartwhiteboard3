@@ -13,9 +13,21 @@ export async function GET() {
 
         await dbConnect();
         const userId = (session.user as any).id;
-        const whiteboards = await Whiteboard.find({ userId }).select('name updatedAt').sort({ updatedAt: -1 });
 
-        return NextResponse.json(whiteboards);
+        // Fetch user's own whiteboards
+        const myWhiteboards = await Whiteboard.find({ userId })
+            .select('name updatedAt isPublic isReadOnly')
+            .sort({ updatedAt: -1 });
+
+        // Fetch other public whiteboards
+        const publicWhiteboards = await Whiteboard.find({
+            userId: { $ne: userId },
+            isPublic: true
+        })
+            .select('name updatedAt isPublic isReadOnly userId')
+            .sort({ updatedAt: -1 });
+
+        return NextResponse.json({ myWhiteboards, publicWhiteboards });
     } catch (error) {
         console.error('Failed to fetch whiteboards:', error);
         return NextResponse.json({ error: 'Failed to fetch whiteboards' }, { status: 500 });
